@@ -7,7 +7,7 @@
  * the Web App URL in assets/js/config.js.
  */
 
-const API_VERSION = '2026-12-01.2';
+const API_VERSION = '2026-12-01.3';
 const DOCS_FOLDER = 'Urbane Living - Client Documents';
 const MAX_DOC_BYTES = 10 * 1024 * 1024;
 const SPREADSHEET_ID = '1MAtOq_XKFCRWr7cMFMWYiEVXl71C9tokYj2NCeA2pkQ';
@@ -1283,8 +1283,20 @@ function docList_(user, clientId, estimateNo) {
 }
 
 function docsFolder_() {
-  const it = DriveApp.getFoldersByName(DOCS_FOLDER);
-  return it.hasNext() ? it.next() : DriveApp.createFolder(DOCS_FOLDER);
+  return drive_(function () {
+    const it = DriveApp.getFoldersByName(DOCS_FOLDER);
+    return it.hasNext() ? it.next() : DriveApp.createFolder(DOCS_FOLDER);
+  });
+}
+
+// Google Drive needs a one-time "Allow" by the owner of this Apps Script.
+// Without it, say plainly what to do instead of Google's long message.
+const DRIVE_HELP = 'Google Drive is not allowed yet, so files cannot be saved. The owner of the Apps Script must do this once: open Apps Script → choose "authorizeDrive" at the top → Run → Allow. Then Deploy → Manage deployments → ✏️ → New version → Deploy.';
+function drive_(fn) {
+  try { return fn(); } catch (e) {
+    if (/permission|authoriz|drive\.readonly|auth\/drive/i.test(String(e && e.message || e))) throw err_(DRIVE_HELP, 'DRIVE_AUTH');
+    throw e;
+  }
 }
 
 const BILL_TABLES = ['OfficeExpenses', 'ClientWork', 'EmployeeExpenses'];
@@ -1336,14 +1348,14 @@ function docFind_(user, id) {
 
 function docGet_(user, id) {
   const d = docFind_(user, id);
-  const blob = DriveApp.getFileById(d.fileId).getBlob();
+  const blob = drive_(function () { return DriveApp.getFileById(d.fileId).getBlob(); });
   return { name: d.name, mime: d.mime, data: Utilities.base64Encode(blob.getBytes()) };
 }
 
 function docDelete_(user, id) {
   const d = docFind_(user, id);
   if (WRITE_ROLES.indexOf(user.role) < 0 && String(d.createdBy).toLowerCase() !== String(user.email).toLowerCase()) throw err_('Only the person who uploaded it, or Admin/Accountant, can delete it', 'FORBIDDEN');
-  try { DriveApp.getFileById(d.fileId).setTrashed(true); } catch (e) { /* already gone */ }
+  try { DriveApp.getFileById(d.fileId).setTrashed(true); } catch (e) { if (/permission|authoriz/i.test(String(e && e.message || e))) throw err_(DRIVE_HELP, 'DRIVE_AUTH'); /* else already gone */ }
   const sh = sheet_('Documents');
   const values = sh.getDataRange().getValues();
   const idCol = values[0].map(String).indexOf('id');
@@ -1369,8 +1381,11 @@ function estimateLinkClient_(user, estimateNo, clientId) {
 }
 
 /** Run once from the editor after updating, so the script may store files in Google Drive. */
+/** Run once from the editor (choose it at the top → Run → Allow) so files and bills can be saved. */
 function authorizeDrive() {
-  Logger.log('Drive access OK. Documents folder: ' + docsFolder_().getName());
+  const f = DriveApp.getFoldersByName(DOCS_FOLDER);
+  const folder = f.hasNext() ? f.next() : DriveApp.createFolder(DOCS_FOLDER);
+  Logger.log('Drive access OK. Documents folder: ' + folder.getName() + ' — now Deploy → Manage deployments → ✏️ → New version → Deploy.');
 }
 
 // ---------------------------------------------------------------------------
