@@ -7,7 +7,7 @@
  * the Web App URL in assets/js/config.js.
  */
 
-const API_VERSION = '2026-12-01.5';
+const API_VERSION = '2026-12-01.6';
 const DOCS_FOLDER = 'Urbane Living - Client Documents';
 const MAX_DOC_BYTES = 10 * 1024 * 1024;
 const SPREADSHEET_ID = '1MAtOq_XKFCRWr7cMFMWYiEVXl71C9tokYj2NCeA2pkQ';
@@ -91,7 +91,7 @@ const SCHEMA = {
     fields: 'id date:date email name checkIn checkOut ip method status notes ' + META_FIELDS,
   },
   Documents: {
-    fields: 'id clientId estimateNo recordTable recordId kind name mime size:number fileId notes ' + META_FIELDS,
+    fields: 'id clientId estimateNo recordTable recordId kind name mime size:number fileId notes status decidedBy decidedAt decisionNote ' + META_FIELDS,
   },
   Guides: { fields: 'id sort:number category title data ' + META_FIELDS },
   LeaveRequests: {
@@ -130,7 +130,7 @@ const DEFAULT_SETTINGS = {
   notifications: {
     email: true,
     managers: ['abhishek@urbaneliving.in', 'digvijay@urbaneliving.in'],
-    events: { late: true, leaveRequest: true, leaveDecision: true, salaryPaid: true, advance: true, expense: true, clientPayment: true, estimateApproved: true },
+    events: { late: true, leaveRequest: true, leaveDecision: true, salaryPaid: true, advance: true, expense: true, clientPayment: true, estimateApproved: true, approval: true },
   },
   lists: {
     projectTypes: ['Residential', 'Commercial', 'Office', 'Showroom', 'Restaurant', 'Other'],
@@ -215,6 +215,7 @@ function route_(req) {
     case 'docUpload': return docUpload_(user, req);
     case 'docGet': return docGet_(user, req.id);
     case 'docDelete': return docDelete_(user, req.id);
+    case 'docDecide': return docDecide_(user, req.id, req.decision, req.note);
     case 'estimateLinkClient': return estimateLinkClient_(user, req.estimateNo, req.clientId);
     case 'estimatesList': return { estimates: estimatesList_(user) };
     case 'removeMany': return removeMany_(user, req.table, req.ids);
@@ -373,6 +374,11 @@ function bootstrapRun_(user) {
     salarySheet: accounts ? salarySheetMonths_() : {},
     tabAdvances: accounts ? settingJson_('tabAdvances', {}) : {},
     salaryLines: accounts ? salaryLines_() : [],
+    clientsLite: accounts ? [] : readTable_('Clients').map(function (c) {
+      return { id: c.id, name: c.name, clientCode: c.clientCode, phone: c.phone, city: c.city, siteAddress: c.siteAddress, projectType: c.projectType, workScope: c.workScope, status: c.status, estimateRef: c.estimateRef, startDate: c.startDate };
+    }),
+    approver: isApprover_(user),
+    pendingApprovals: pendingApprovals_(user),
     leaveDays: accounts ? approvedLeaves_() : [],
     attendanceToday: attendanceToday_(user),
     users: users.map(function (u) {
@@ -1074,7 +1080,7 @@ function setPhoto_(user, photo) {
 // Estimates. Each save is a row: version 1 is the original, later versions are
 // updates (history is kept). Sections/specs/terms are stored as JSON in "data".
 // ---------------------------------------------------------------------------
-function canSeeAllEstimates_(user) { return user.role === 'Admin'; }
+function canSeeAllEstimates_(user) { return user.role === 'Admin' || isApprover_(user); }
 
 function estimateOwner_(rows, estimateNo) {
   const orig = rows.filter(function (r) { return r.estimateNo === estimateNo; })
@@ -1210,10 +1216,18 @@ function setEstimateFields_(estimateNo, patch) {
 }
 
 function estimateStatus_(user, estimateNo, status) {
-  if (['Draft', 'Sent', 'Approved', 'Rejected'].indexOf(status) < 0) throw err_('Invalid status');
+  if (['Draft', 'For approval', 'Sent', 'Approved', 'Rejected'].indexOf(status) < 0) throw err_('Invalid status');
   const rows = readTable_('Estimates');
-  if (!canEditEstimate_(user, rows, estimateNo) && WRITE_ROLES.indexOf(user.role) < 0) throw err_('You cannot change this estimate', 'FORBIDDEN');
+  if (!canEditEstimate_(user, rows, estimateNo) && WRITE_ROLES.indexOf(user.role) < 0 && !isApprover_(user)) throw err_('You cannot change this estimate', 'FORBIDDEN');
+  if ((status === 'Approved' || status === 'Rejected') && !isApprover_(user)) throw err_('Only the VP Sales or an Admin can approve or reject — choose “For approval”', 'FORBIDDEN');
   setEstimateFields_(estimateNo, { status: status, updatedBy: user.email, updatedAt: new Date().toISOString() });
+  if (status === 'For approval') {
+    const est = rows.filter(function (r) { return r.estimateNo === estimateNo; }).sort(function (a, b) { return Number(b.version) - Number(a.version); })[0] || {};
+    notify_('approval', approverEmails_(user.email), 'Approval needed · Estimate ' + estimateNo + ' · ' + (est.clientName || ''),
+      '<p><b>' + esc_(user.name) + '</b> sent estimate <b>' + esc_(estimateNo) + '</b> for <b>' + esc_(est.clientName || '') + '</b> for approval.</p>' +
+      '<p><a href="' + DASHBOARD_URL + '#/estimates" style="background:#c00000;color:#fff;padding:10px 18px;border-radius:6px;text-decoration:none;display:inline-block">Open in the dashboard</a></p>');
+  }
+  if (status === 'Rejected') notify_('approval', [estimateOwner_(rows, estimateNo)], 'Estimate rejected · ' + estimateNo, '<p>Estimate <b>' + esc_(estimateNo) + '</b> was marked <b>Rejected</b> by ' + esc_(user.name) + '.</p>');
   if (status === 'Approved') {
     const latest = readTable_('Estimates').filter(function (r) { return r.estimateNo === estimateNo; }).sort(function (a, b) { return Number(b.version) - Number(a.version); })[0];
     notify_('estimateApproved', readSettings_().notifications.managers.concat([estimateOwner_(rows, estimateNo)]), 'Estimate approved · ' + estimateNo + ' · ' + latest.clientName,
@@ -1295,7 +1309,6 @@ function clientEstimateNos_(clientId) {
 function docList_(user, clientId, estimateNo) {
   const docs = readTable_('Documents');
   if (clientId) {
-    needRole_(user, ACCOUNTS_ROLES);
     const nos = clientEstimateNos_(clientId);
     return docs.filter(function (d) { return d.clientId === clientId || (d.estimateNo && nos[d.estimateNo]); });
   }
@@ -1331,8 +1344,8 @@ function docUpload_(user, req) {
     needRole_(user, WRITE_ROLES);
     if (!readTable_(recordTable).some(function (r) { return r.id === recordId; })) throw err_('Save the entry first, then add its bill');
   } else if (clientId) {
-    needRole_(user, WRITE_ROLES);
     if (!readTable_('Clients').some(function (c) { return c.id === clientId; })) throw err_('Client not found');
+    if (WRITE_ROLES.indexOf(user.role) < 0 && /bill|invoice/i.test(String(req.kind || ''))) throw err_('Bills are added by Admin or the accountant', 'FORBIDDEN');
   } else if (estimateNo) {
     if (!canSeeEstimateNo_(user, estimateNo) || !readTable_('Estimates').some(function (e) { return e.estimateNo === estimateNo; })) throw err_('You cannot add files to this estimate', 'FORBIDDEN');
   } else throw err_('Choose a client or an estimate');
@@ -1347,10 +1360,20 @@ function docUpload_(user, req) {
   const o = {
     id: newId_('DC'), clientId: clientId, estimateNo: estimateNo, recordTable: recordTable, recordId: recordId, kind: String(req.kind || 'Other').slice(0, 40), name: name, mime: mime,
     size: bytes.length, fileId: file.getId(), notes: String(req.notes || '').slice(0, 300),
+    status: APPROVAL_KINDS.indexOf(String(req.kind)) >= 0 && !recordTable ? (isApprover_(user) ? 'Approved' : 'Pending') : '',
+    decidedBy: '', decidedAt: '', decisionNote: '',
     createdBy: user.email, createdAt: now, updatedBy: user.email, updatedAt: now,
   };
   appendObj_('Documents', o);
   if (recordTable) patchRow_(recordTable, recordId, { billFile: o.id, updatedBy: user.email, updatedAt: now });
+  if (o.status === 'Pending') {
+    const c = clientId ? readTable_('Clients').filter(function (x) { return x.id === clientId; })[0] || {} : {};
+    const where = clientId ? (c.name || 'client') : 'estimate ' + estimateNo;
+    const link = DASHBOARD_URL + (clientId ? '#/clients/' + clientId : '#/estimates');
+    notify_('approval', approverEmails_(user.email), 'Approval needed · ' + o.kind + ' · ' + where,
+      '<p><b>' + esc_(user.name) + '</b> uploaded <b>' + esc_(o.kind) + '</b> “' + esc_(name) + '” for <b>' + esc_(where) + '</b>' + (o.notes ? ' — ' + esc_(o.notes) : '') + '.</p>' +
+      '<p>Please review it and approve or reject it for the final go-ahead.</p><p><a href="' + link + '" style="background:#c00000;color:#fff;padding:10px 18px;border-radius:6px;text-decoration:none;display:inline-block">Open in the dashboard</a></p>');
+  }
   audit_(user, 'upload', 'Documents', o.id, o.kind + ': ' + name + (recordTable ? ' (' + recordTable + ' ' + recordId + ')' : clientId ? ' (client)' : ' (estimate ' + estimateNo + ')'));
   return { doc: o };
 }
@@ -1358,7 +1381,8 @@ function docUpload_(user, req) {
 function docFind_(user, id) {
   const d = readTable_('Documents').filter(function (x) { return x.id === id; })[0];
   if (!d) throw err_('Document not found');
-  let ok = ACCOUNTS_ROLES.indexOf(user.role) >= 0 || (d.estimateNo && canSeeEstimateNo_(user, d.estimateNo)) || String(d.createdBy).toLowerCase() === String(user.email).toLowerCase();
+  let ok = ACCOUNTS_ROLES.indexOf(user.role) >= 0 || (d.estimateNo && canSeeEstimateNo_(user, d.estimateNo)) || String(d.createdBy).toLowerCase() === String(user.email).toLowerCase() ||
+    (d.clientId && !d.recordTable && !/bill|invoice/i.test(d.kind));
   if (!ok && d.recordTable === 'EmployeeExpenses') {
     const me = linkedEmployee_(user);
     ok = !!me && readTable_('EmployeeExpenses').some(function (x) { return x.id === d.recordId && x.employeeId === me.id; });
@@ -1371,6 +1395,35 @@ function docGet_(user, id) {
   const d = docFind_(user, id);
   const blob = drive_(function () { return DriveApp.getFileById(d.fileId).getBlob(); });
   return { name: d.name, mime: d.mime, data: Utilities.base64Encode(blob.getBytes()) };
+}
+
+function docDecide_(user, id, decision, note) {
+  if (!isApprover_(user)) throw err_('Only the VP Sales or an Admin can approve', 'FORBIDDEN');
+  if (['Approved', 'Rejected'].indexOf(decision) < 0) throw err_('Invalid decision');
+  const d = docFind_(user, id);
+  const now = new Date().toISOString();
+  patchRow_('Documents', id, { status: decision, decidedBy: user.email, decidedAt: now, decisionNote: String(note || '').slice(0, 300), updatedBy: user.email, updatedAt: now });
+  const c = d.clientId ? readTable_('Clients').filter(function (x) { return x.id === d.clientId; })[0] || {} : {};
+  const where = d.clientId ? (c.name || 'client') : 'estimate ' + d.estimateNo;
+  notify_('approval', [d.createdBy], d.kind + ' ' + decision.toLowerCase() + ' · ' + where,
+    '<p>Your <b>' + esc_(d.kind) + '</b> “' + esc_(d.name) + '” for <b>' + esc_(where) + '</b> was <b>' + decision.toLowerCase() + '</b> by ' + esc_(user.name) + '.</p>' + (note ? '<p>Note: ' + esc_(note) + '</p>' : '') +
+    '<p><a href="' + DASHBOARD_URL + (d.clientId ? '#/clients/' + d.clientId : '#/estimates') + '">Open in the dashboard</a></p>');
+  audit_(user, 'approval', 'Documents', id, decision + ': ' + d.kind + ' ' + d.name);
+  return { doc: Object.assign(d, { status: decision, decidedBy: user.email, decidedAt: now, decisionNote: String(note || '') }), pending: pendingApprovals_(user) };
+}
+
+// What is waiting for this approver: design / estimate files, and estimates sent for approval.
+function pendingApprovals_(user) {
+  if (!isApprover_(user)) return [];
+  const clients = {};
+  readTable_('Clients').forEach(function (c) { clients[c.id] = c.name; });
+  const docs = readTable_('Documents').filter(function (d) { return d.status === 'Pending' && String(d.createdBy).toLowerCase() !== String(user.email).toLowerCase(); })
+    .map(function (d) { return { type: 'file', id: d.id, kind: d.kind, name: d.name, clientId: d.clientId, client: clients[d.clientId] || d.estimateNo || '', by: d.createdBy, at: d.createdAt, notes: d.notes }; });
+  const latest = {};
+  readTable_('Estimates').forEach(function (r) { if (!latest[r.estimateNo] || Number(r.version) > Number(latest[r.estimateNo].version)) latest[r.estimateNo] = r; });
+  const ests = Object.keys(latest).map(function (k) { return latest[k]; }).filter(function (r) { return r.status === 'For approval'; })
+    .map(function (r) { return { type: 'estimate', id: r.id, kind: 'Estimate', name: r.estimateNo, clientId: r.clientId || '', client: r.clientName, by: r.createdBy, at: r.updatedAt || r.createdAt, notes: '' }; });
+  return docs.concat(ests).sort(function (a, b) { return String(b.at).localeCompare(String(a.at)); });
 }
 
 function docDelete_(user, id) {
@@ -2774,6 +2827,21 @@ function guideDelete_(user, id) {
 // scope "sales" only people whose designation mentions Sales.
 // ---------------------------------------------------------------------------
 const LEAVE_TYPES = ['Casual leave', 'Sick leave', 'Half day', 'Work from site', 'Other'];
+
+// Final approval of designs and estimates: Admins and the people in the
+// approvers list (Settings → Notifications), e.g. the VP Sales.
+function isApprover_(user) {
+  if (user.role === 'Admin') return true;
+  const me = String(user.email).toLowerCase();
+  return readSettings_().leaveApprovers.some(function (a) { return a.email === me; });
+}
+function approverEmails_(except) {
+  const ex = String(except || '').toLowerCase();
+  const list = readTable_('Users').filter(function (u) { return u.status === 'Active' && u.role === 'Admin'; }).map(function (u) { return String(u.email).toLowerCase(); })
+    .concat(readSettings_().leaveApprovers.map(function (a) { return a.email; }));
+  return list.filter(function (x, i) { return x && x !== ex && list.indexOf(x) === i; });
+}
+const APPROVAL_KINDS = ['Approved design', 'Estimate'];
 
 function canApproveLeave_(user, req) {
   if (String(req.email).toLowerCase() === String(user.email).toLowerCase()) return false;

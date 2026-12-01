@@ -371,6 +371,17 @@
     ], list, { sort: { k: 'date', dir: 'desc' }, empty: 'No payment for this month in the Day Book yet' }) + '</div>';
   }
 
+  function approvalsCard() {
+    const list = S.pendingApprovals || [];
+    if (!S.approver || !list.length) return '';
+    return '<div class="card" style="margin-bottom:16px"><div class="card-head"><h2>Waiting for your approval (' + list.length + ')</h2></div>' + dataTable('approvals', [
+      { k: 'kind', l: 'What', primary: true, f: (x) => '<b>' + esc(x.kind) + '</b> · ' + esc(x.name) + (x.notes ? '<div class="cell-sub">' + esc(x.notes) + '</div>' : '') },
+      { k: 'client', l: 'Client', f: (x) => esc(x.client) },
+      { k: 'by', l: 'From', f: (x) => esc(userName(x.by)) + '<div class="cell-sub">' + esc(fmtStamp(x.at)) + '</div>' },
+      { k: 'open', l: '', f: (x) => '<a class="btn sm primary" href="' + (x.type === 'estimate' ? '#/estimates/' + encodeURIComponent(x.id) : '#/clients/' + encodeURIComponent(x.clientId)) + '">Open & decide</a>' },
+    ], list, { sort: { k: 'by', dir: 'asc' } }) + '</div>';
+  }
+
   function moneyFlowHtml(s) {
     const group = (arr, key, amt) => { const o = {}; arr.forEach((r) => { const k = key(r); o[k] = (o[k] || 0) + num(r[amt || 'amount']); }); return Object.keys(o).map((k) => [k, o[k]]).sort((a, b) => b[1] - a[1]); };
     const bar = (rowsArr, total, cls) => rowsArr.map((r) => '<div class="flow-row"><span>' + esc(r[0]) + '</span><span class="num ' + (cls || '') + '">' + inr(r[1]) + '</span><div class="flow-bar"><i style="width:' + (total ? Math.max(2, Math.round(r[1] / total * 100)) : 0) + '%"></i></div></div>').join('') || '<div class="small muted">Nothing yet</div>';
@@ -591,6 +602,9 @@
     S.salarySheet = r.salarySheet || {};
     S.tabAdvances = r.tabAdvances || {};
     S.salaryLines = r.salaryLines || [];
+    if (!ACCOUNTS_ROLES.includes(r.user.role)) S.data = Object.assign({}, S.data || {}, { Clients: r.clientsLite || [] }); // names only, no amounts
+    S.approver = !!r.approver;
+    S.pendingApprovals = r.pendingApprovals || [];
     S.autoSync = !!r.autoSync;
     S.leaveDays = r.leaveDays || [];
   }
@@ -994,7 +1008,7 @@
     ['dashboard', 'Dashboard', 'dashboard', true],
     ['me', 'My account', 'salary', false],
     ['estimates', 'Estimates', 'estimate', false],
-    ['clients', 'Clients', 'clients', true],
+    ['clients', 'Clients', 'clients', false],
     ['office', 'Office expenses', 'office', true],
     ['bank', 'Bank check', 'pay', true],
     ['salary', 'Employees & salary', 'salary', true],
@@ -1002,7 +1016,7 @@
     ['sheet', 'Sheet data', 'sheet', true],
     ['settings', 'Settings', 'settings', false],
   ];
-  const ACCOUNT_PAGES = ['dashboard', 'clients', 'office', 'salary', 'employees', 'expenses', 'sheet', 'bank'];
+  const ACCOUNT_PAGES = ['dashboard', 'office', 'salary', 'employees', 'expenses', 'sheet', 'bank'];
   const homePage = () => (seesAccounts() ? 'dashboard' : 'me');
 
   function route() {
@@ -1015,7 +1029,7 @@
     $('#root').innerHTML = '<div class="shell">' +
       '<aside class="sidebar">' + brand() + '<nav class="nav">' +
       NAV.filter((n) => !n[3] || seesAccounts()).map((n) => {
-        const badge = n[0] === 'attendance' ? (S.leaves || []).filter((r) => r.canDecide).length : 0;
+        const badge = n[0] === 'attendance' ? (S.leaves || []).filter((r) => r.canDecide).length : n[0] === 'me' ? (S.pendingApprovals || []).length : 0;
         return '<a href="#/' + n[0] + '" data-nav="' + n[0] + '">' + icon(n[2]) + '<span>' + n[1] + '</span>' + (badge ? '<span class="nav-badge">' + badge + '</span>' : '') + '</a>';
       }).join('') + '</nav>' +
       '<div class="side-user"><a href="#/me" title="My account">' + avatar(u) + '</a><div class="who"><div style="font-weight:600">' + esc(u.name) + '</div><div class="small muted">' + esc(u.designation || u.role) + (DEMO ? ' · Demo' : '') + '</div></div>' +
@@ -1027,7 +1041,7 @@
   }
 
   // The dashboard needs the Apps Script code from this same release.
-  const NEEDED_API = '2026-12-01.5';
+  const NEEDED_API = '2026-12-01.6';
   function backendNotice() {
     if (DEMO || !S.user || !canWrite()) return '';
     const v = S.apiVersion || 'old';
@@ -1102,6 +1116,7 @@
 
     let h = pageHead('Dashboard', esc(periodLabel) + (p.from ? ' · ' + fmtDate(p.from) + ' – ' + fmtDate(p.to) : ''),
       '<button class="btn" data-act="reload">' + icon('refresh') + 'Refresh</button>');
+    h += approvalsCard();
     h += '<div class="filters">' + periodControls('dashboard') + '</div>';
     if (canWrite()) {
       const likely = findDuplicates().filter((g) => g.likely);
@@ -1255,6 +1270,17 @@
   // ---------------------------------------------------------------------------
   function viewClients() {
     const st = ui('clients');
+    if (!seesAccounts()) {
+      // Designers / sales: client profiles and files, never amounts
+      const cl = rows('Clients').filter((c) => (!st.status || c.status === st.status) && matchQ('clients', c.name, c.clientCode, c.city, c.siteAddress, c.workScope));
+      let h = pageHead('Clients', cl.length + ' clients — open one to upload a design or an estimate for approval', '');
+      h += '<div class="filters">' + searchFilter('clients', 'Search name, code, site…') + selectFilter('clients', 'status', 'All statuses', ['Ongoing', 'Completed', 'On hold', 'Cancelled']) + '</div>';
+      return h + '<div class="card">' + dataTable('clients-lite', [
+        { k: 'name', l: 'Client', primary: true, f: (c) => '<b>' + esc(c.name) + '</b><div class="cell-sub">' + esc([c.clientCode, c.city, c.workScope].filter(Boolean).join(' · ')) + '</div>' },
+        { k: 'siteAddress', l: 'Site', f: (c) => esc(c.siteAddress || '') },
+        { k: 'status', l: 'Status', f: (c) => statusBadge(c.status) },
+      ], cl, { onRow: 'open-client', sort: { k: 'name', dir: 'asc' }, empty: 'No clients yet' }) + '</div>';
+    }
     const all = rows('Clients').map((c) => Object.assign({ id: c.id, c: c }, clientStats(c)));
     const filtered = all.filter((x) => (!st.status || x.c.status === st.status) && (!st.projectType || x.c.projectType === st.projectType) &&
       matchQ('clients', x.c.name, x.c.clientCode, x.c.phone, x.c.city, x.c.siteAddress, x.c.workScope, x.c.estimateRef));
@@ -1298,6 +1324,16 @@
       (canWrite() ? '<button class="btn" data-act="edit" data-t="Clients" data-id="' + esc(c.id) + '">' + icon('edit') + 'Edit</button>' : '') +
       '<button class="btn" data-act="print">' + icon('print') + 'Print</button></div></div></div>';
 
+    if (!seesAccounts()) {
+      st.tab = 'docs';
+      const linkedMine = clientEstimates(c);
+      if (linkedMine.length) h += '<h2 style="margin:0 0 10px">Estimates</h2><div class="card" style="margin-bottom:16px">' + dataTable('client-est', [
+        { k: 'estimateNo', l: 'Estimate', primary: true, f: (r) => '<b>' + esc(r.estimateNo) + '</b>' },
+        { k: 'estimateDate', l: 'Date', f: (r) => esc(fmtDate(r.estimateDate)) },
+        { k: 'status', l: 'Status', f: (r) => statusBadge(r.status) },
+      ], linkedMine, { onRow: 'open-est' }) + '</div>';
+      return h + '<h2 style="margin:0 0 10px">Designs, estimates and files</h2><p class="small muted" style="margin-top:0">Upload the design or estimate here. It goes to the VP Sales and Admin for final approval, and you get an email when they decide.</p>' + docsPanel('c:' + c.id, true);
+    }
     h += '<div class="kpis">' +
       kpi('Approved estimate', inr(s.approved)) +
       kpi('Received', inr(s.received), plural(s.pays.length, 'payment'), 'good') +
@@ -2083,7 +2119,7 @@
   // Version 1 is the original; every update is saved as a new version.
   // ---------------------------------------------------------------------------
   const EST_DEFAULT = {"sections":[{"title":"KITCHEN RENNOVATION","items":[{"name":"Kitchen:- Counter Top - Supply and installation of kitchen counter top with Natural Granite slab or alternative as specified, including required adhesive, cutting, edge finishing, transportation and installation labour. Base specification as per the agreed kitchen scope and approved design.","area":"60","unit":"Sft","amount":""},{"name":"Kitchen:- Hardware & Basic Fitment - Supply and installation of all required kitchen hardware and basic fitments, including soft-close hinges/channels, drawer channels, bottle pull-out, handles and other necessary hardware/accessories required for proper functioning of the modular kitchen units. Hardware to be selected and finalised as per the approved kitchen layout and design.","area":"LM","unit":"LM","amount":""},{"name":"Kitchen:- Cabinet's(lower cabinet, upper head cabinet, loft area and tall unit + Utility + Washing area cabinet in balcony area)","area":"122","unit":"Sft","amount":""},{"name":"Kitchen Dado Area:- Counter back splash area tile","area":"50","unit":"Sft","amount":""},{"name":"Breakfast Counter - Design, fabrication and installation of a customised breakfast counter as per the approved kitchen layout, including counter slab, supporting structure/carcass, required storage (if applicable), edge finishing, hardware, and complete installation labour. Final size, material, finish and detailing to be as per approved design and site measurements.","area":"LM","unit":"LM","amount":""},{"name":"Balcony Covering with Powder-Coated Aluminium & 6mm Glass - Supply and installation of balcony covering using powder-coated aluminium framing with 6mm glass, including required aluminium sections, glass panels, channels, fittings, fasteners, sealant and complete installation labour. The structure shall be properly aligned, levelled and","area":"LM","unit":"LM","amount":""}]},{"title":"LIVING ROOM + BALCONY AREA","items":[{"name":"Puja Unit - Design, fabrication and installation of a customised wooden Puja unit as per the approved design, including required storage, back panel, decorative elements, lighting provisions, hardware and final finishing. The unit shall be executed as per the approved layout and site measurements, with the final material and finish mutually agreed during design finalisation.","area":"LM","unit":"LM","amount":""},{"name":"TV Unit for Living Area - Design, fabrication and installation of a customised TV unit for the living area, including TV back panel, lower storage cabinets/drawers, required open or closed storage, hardware, channels, handles, edge finishing and complete installation labour. The unit shall be designed as per the approved living room layout, site measurements and overall interior design theme.","area":"81","unit":"Sft","amount":""},{"name":"Crockery Unit for Living Area - Design, fabrication and installation of a customised crockery/display unit for the living and dining area, including suitable storage cabinets, drawers, open display niches/shelves, shutters, required hardware and complete finishing. The size, internal storage configuration, material, laminate/finish and detailing shall be finalised as per the approved design and site measurements.","area":"81","unit":"Sft","amount":""},{"name":"Balcony covering with UPVC - Design, supply and installation of UPVC sliding/fixed frame system with toughened glass panels (5mm–6mm) for living balcony. Scope includes UPVC profiles (colour as per Owner's approval), multi point locking hardware, smooth rollers, silicone weather-sealing, mosquito mesh track, removal of existing glazing, and complete labour. System to be weather-tight and operationally smooth. Manufacturer's warranty + 12-month workmanship liability included.","area":"218","unit":"Sft","amount":""}]},{"title":"MASTER BEDROOM + BATHROOM + BALCONY","items":[{"name":"Bed back wall design + T.V. Panel - Design, fabrication and installation of customised bed back wall with integrated T.V. panel, including MDF/ply base, wallpaper/louver/panel finishes as per approved design, concealed wiring provisions for TV and accessories, decorative trim/mouldings, backlighting/cove light provisions, edge finishing, necessary hardware and complete installation labour. The unit shall be designed to create a cohesive feature wall behind the bed with a dedicated recessed/flush-mounted TV panel, as per site measurements and Owner's finalised design. 12-month workmanship warranty included.","area":"LM","unit":"LM","amount":""},{"name":"Walking closet - Design, fabrication and installation of a walk-in wardrobe configuration, including full-height wardrobes with internal partitions, shelves, hanging rods, loft storage, drawer units, soft-close hardware, internal lighting provisions, back panels, edge finishing, complete installation labour, and camouflage/concealed door finish where applicable. The layout and internal storage configuration shall be detailed and approved by the Owner before fabrication, with provisions for both hanging and folded storage as per site measurements. 12-month workmanship warranty + 10-year wooden & hardware service included.","area":"LM","unit":"LM","amount":""},{"name":"Full bathroom renovation (Master bedroom bathroom only) - Complete demolition, removal and disposal of existing tiles, sanitaryware, CP fittings, plumbing lines and old fixtures. Scope includes full wall and floor waterproofing (Dr. Fixit/Sika system with 48-hr ponding test), new vitrified tile flooring (2'x2') and wall tiling (2'x4'), 10mm toughened glass shower partition, Jaquar mid range sanitaryware and CP fittings (wall-mounted WC, cistern, overhead shower, diverter with handle+tap, basin, basin tap, health faucet, bottle trap - 3 sets), storage unit above WC, exhaust fan installation, geyser shifting into shaft, and complete plumbing. All materials and labour are included in this line item. Final tile, CP and sanitaryware selections to be approved in writing by the Owner before ordering 12-month workmanship + manufacturer warranties passed through at handover.","area":"LM","unit":"LM","amount":""},{"name":"Balcony vertical garden - Design, supply and installation of a vertical garden system on the designated master balcony wall, including modular planter panels/pockets or trellis framework, drip irrigation/drainage layer, growing medium, and selected live/artificial plantation as per Owner's final choice. Final layout, planter type and plantation selection to be approved in writing by the Owner before execution. 12-month workmanship warranty included.","area":"LM","unit":"LM","amount":""}]},{"title":"KIDS BEDROOM","items":[{"name":"Customised Bed with Study Table & Bed Back Wall Design - Kids Room - Design, fabrication and installation of a customised kids-room bed integrated with a study table and required storage, along with a customised bed back wall design. The scope includes bed structure, study table, overhead/side storage as required, back panel, decorative elements, required hardware and complete finishing. The design, dimensions, material, laminate/finish and storage configuration shall be finalised as per the approved layout and site measurements","area":"114","unit":"Sft","amount":""},{"name":"Wardrobe - Design, fabrication and installation of a customised wardrobe unit as per the approved layout, including HDHMR/Ply carcass, laminate finish (outer) and inner mica finish, soft-close hinges and channels, hanging rods, shelves, drawers, loft storage, concealed handles or pull profiles, edge banding, back panels, complete installation labour, and internal lighting provisions where required. The unit shall be designed to maximise storage as per site measurements and the Owner's storage requirements. Final design, internal configuration, material and finish to be approved in writing by the Owner before fabrication. 12 month workmanship + 10 year wooden & hardware service included","area":"42","unit":"Sft","amount":""},{"name":"Complete Bathroom Renovation - Kids Room Complete renovation of bathroom, including demolition/removal of existing finishes, new floor and wall tiles, waterproofing, sanitaryware, CP fittings, shower, basin, WC, required plumbing and installation labour, with all necessary bathroom fitments. jaguar (medium range)","area":"1","unit":"No","amount":""}]},{"title":"GUEST BEDROOM","items":[{"name":"Bay Window with Storage & Sitting + Bed Back Wall Design - Guest Room - Design, fabrication and installation of a customised bay window sealing unit with integrated sitting, comfortable sitting provision, storage cabinets/drawers below, required hardware and complete finishing. The scope also includes a customised bed back wall design with decorative panels/wall treatment as per the approved interior theme. Final dimensions, material, storage arrangement, upholstery and finishes shall be as per the approved design and site measurements.","area":"90","unit":"Sft","amount":""},{"name":"Wardrobe - Design, fabrication and installation of a customised wardrobe unit as per the approved layout, including HDHMR/Ply carcass, laminate finish (outer) and inner mica finish, soft-close hinges and channels, hanging rods, shelves, drawers, loft storage, with specified handles, edge banding, back panels, complete installation labour, and internal lighting provisions where required. The unit shall be designed to maximise storage as per site measurements and the Owner's storage requirements. Final design, internal configuration, material and finish to be approved in writing by the Owner before fabrication. 12 month workmanship + 10 year wooden & hardware service included.","area":"40","unit":"Sft","amount":""},{"name":"Common Bathroom - Complete renovation bathroom, including demolition/removal of existing finishes, new floor and wall tiles, waterproofing, sanitaryware, CP fittings, shower, basin, WC, required plumbing and installation labour, with all necessary bathroom fitments.","area":"LM","unit":"LM","amount":""}]},{"title":"ENTRY WAY","items":[{"name":"Entry way shoe rack - Design, fabrication and installation of a covered shoe rack unit outside the flat entrance door, including ply/HDHMR carcass with laminate finish, ventilated shutters, soft-close hardware, shelves angled for easy access, back panel, edge finishing, and complete installation labour. The unit will be designed to maximise shoe storage while complementing the entrance aesthetics, as per site measurements and the Owner's approved design. Final size, design, material and finish to be approved in writing by the Owner before fabrication. 12-month workmanship + 10 year wooden & hardware service included.","area":"LM","unit":"LM","amount":""},{"name":"Key Hanging Unit for Entry Area - Design, fabrication and installation of a customised key hanging unit at the entry area, including a decorative back panel, key hooks/holders, small storage compartment/shelf and required hardware. The unit shall be designed to provide convenient key storage while complementing the overall entrance décor, with material, finish, size and detailing as per the approved design and site measurements","area":"LM","unit":"LM","amount":""}]},{"title":"ELECTRICAL","items":[{"name":"Whole house electrical will be done, which include's wall and ceiling electrical wiring of all 3 bedrooms, 1 bathroom's, 3 balcony's, living room, kitchen and utility area & entry way area and wherever it is required.","area":"1500","unit":"Sft","amount":""},{"name":"Whole house switch boards will be done, which include's wall and ceiling electrical of all 3 bedrooms, 1 bathroom's, 3 balcony's, living room, kitchen and utility area & entry way area and wherever it is required.","area":"1500","unit":"Sft","amount":""},{"name":"Whole house lighting with will have ceiling lights, wall lights and pannel lights if needed will be done, which include's wall and ceiling electrical of all 3 bedroom's, 1 bathroom's, 3 balcony's, living room, kitchen and utility area & entry way area and wherever it is required. Excluding decorative lights and cendialiars","area":"1500","unit":"Sft","amount":""}]},{"title":"PAINT AND WALLPAPER","items":[{"name":"Royal paint's - Surface preparation and application of Asian Royale / Royale Luxury Emulsion or equivalent premium paint system on all internal walls and ceilings (house-wide), including primer coat (1 coat) and two top coats of Royal paint, with putty/filler application, sanding, surface smoothing, edge culling, masking, and complete labour. Scope includes all internal walls and ceiling areas as per site measurements (measured at actuals, capped at ±5% of BOQ quantity). Final shade selection to be approved in writing by the Owner before application, with sample patch approved on site. 12-month workmanship included.","area":"LM","unit":"LM","amount":""}]},{"title":"DOOR'S","items":[{"name":"Main S.S door - main stainless steel door with rust-proof for entrance made from premium SS steel finishes, with specified modern style, robust security with heavy-duty locks.","area":"LM","unit":"LM","amount":""}]},{"title":"GYPROC FALSE CEILING","items":[{"name":"GYPROC FALSE CEILING - Design, fabrication and installation of Cyproc false ceiling throughout the entire house, covering 3 bedrooms, 3 balconies, living room, dining area, kitchen and utility area. Scope includes Gypsum boards with side coves, recessed/profile light provisions, GI channel framework, edge detailing, and complete installation labour Final ceiling design, layout and lighting recess positions to be approved in writing by the Owner before execution. 12-month workmanship warranty included.","area":"LM","unit":"LM","amount":""}]},{"title":"OTHER WORK","items":[{"name":"All Door Laminate Change with Locks & Hardware - Replacement of laminate/finish on all existing doors, including necessary preparation, new laminate application, replacement/provision of required locks, handles and associated door hardware. 6 Nos. doors @ 12,500 per door","area":"6","unit":"Nos","amount":""},{"name":"Floor Tile Change - Living Room, Kitchen & Kitchen Balcony - Removal of existing flooring and supply & installation of new floor tiles in the living room, kitchen and kitchen balcony areas, including necessary laying labour and associated work","area":"600","unit":"Sft","amount":""},{"name":"AC Pipe Installation - Complete AC piping work including required refrigerant/copper piping, drainage arrangement, necessary material, accessories and labour for installation.","area":"52","unit":"Rmt","amount":""}]}],"specs":[{"cat":"Electrical","detail":"Wires and cables: Polycab, Havells, Finolex, KEI\nLights and Panel lights and Cove lights: Polycab and Havells\nSwitch and socket: Havells, Crabtree, Cona"},{"cat":"Wooden Work","detail":"HDHMR board / ply brand: Century, Actiontesa"},{"cat":"Hardware","detail":"Kitchen hardware and fitmate: Hettich, Ozone, Samsung Irex"},{"cat":"UPVC Window","detail":"Cora, simta, prominance"},{"cat":"Door Lock and Hardware","detail":"Jolly or Dorset"},{"cat":"Paint","detail":"Asian, ICI Dulux"},{"cat":"Tiles for Floor and Bathroom","detail":"Kajaria, Nitco, Somany"},{"cat":"False Ceiling","detail":"Saint-Gobain Gyproc"},{"cat":"AC Copper Piping","detail":"TATA, Malaysia Copper Pipes"}],"terms":[{"label":"A","text":"Ref to Project contract file (if any)."},{"label":"B","text":"GST 18% as per government norms Extra. (Inclusive as per contract)"},{"label":"C","text":"The final cost could vary depending on your location, specific material choice and complexity of the installation."},{"label":"D","text":"Design Authority – Designer proposes; Owner holds FINAL design and finalisation authority on all items. No fabrication/ordering before Owner's written approval."},{"label":"E","text":"Warranty – 12-month workmanship/defect liability + 10-year wooden & hardware service + manufacturer warranties passed through at handover."},{"label":"F","text":"Timeline – Total 120 days from DAY 1 of Execution, Work delivery by Day 120 (Subject to normal condition); snag closure and key handover by Day 120. Delay deduction (tolerance 10%): 0.5% per week, capped at 5%."},{"label":"G","text":"Refund Policy – No Refund shall be entertained while stoppage of work by Client or any authority."},{"label":"H","text":"Location & Execution – Service area: Gurugram, Noida, Delhi, Ghaziabad. Subject to builder/maintenance fit-out approval wherever required (Designer to obtain)."},{"label":"I","text":"Any design changes after work starts may incur additional charges."},{"label":"J","text":"Customer must provide electricity and confirm all electrical/lighting points before installation."},{"label":"K","text":"Malwa disposal, and other miscellaneous charges are extra unless specifically mentioned."},{"label":"L","text":"The company is not liable for delays or issues arising from site conditions or customer-side requirements."}]};
-  const EST_STATUS = ['Draft', 'Sent', 'Approved', 'Rejected'];
+  const EST_STATUS = ['Draft', 'For approval', 'Sent', 'Approved', 'Rejected'];
   const ROMAN = ['i', 'ii', 'iii', 'iv', 'v', 'vi', 'vii', 'viii', 'ix', 'x', 'xi', 'xii', 'xiii', 'xiv', 'xv', 'xvi', 'xvii', 'xviii', 'xix', 'xx'];
   const FIREBASE_OLD = {
     apiKey: 'AIzaSyAzY9Sv9Q65ebYibN3jIN2NhPJTJEWbHR8', authDomain: 'urbane-living-official.firebaseapp.com', projectId: 'urbane-living-official',
@@ -2174,7 +2210,7 @@
         (!editable ? ' <i>(Only ' + esc(userName(estOwner(e.estimateNo))) + ' or an Admin can edit this one — use Save New Estimate to make your own copy.)</i>' : '') + '</div>';
     }
     const extras = [];
-    if (e.id && (editable || canWrite())) extras.push('Status <select class="ainput" style="width:auto;height:26px;padding:0 6px" data-act-change="est-status">' + EST_STATUS.map((x) => '<option' + (x === e.status ? ' selected' : '') + '>' + x + '</option>').join('') + '</select>');
+    if (e.id && (editable || canWrite() || S.approver)) extras.push('Status <select class="ainput" style="width:auto;height:26px;padding:0 6px" data-act-change="est-status">' + EST_STATUS.filter((x) => S.approver || !['Approved', 'Rejected'].includes(x) || x === e.status).map((x) => '<option' + (x === e.status ? ' selected' : '') + '>' + x + '</option>').join('') + '</select>');
     if (e.id && canWrite()) extras.push(e.clientId && byId('Clients', e.clientId) ? '<a href="#/clients/' + encodeURIComponent(e.clientId) + '">Open client</a>' : '<a href="#" data-act="est-client">Create client from this estimate</a>');
     if (isAdmin() && !editing) extras.push('<a href="#" data-act="est-template">Use as default for new estimates</a>');
     if (e.id) extras.push('<a href="#" data-act="est-files">📎 Files / approved design' + (S.docs['e:' + e.estimateNo] ? ' (' + S.docs['e:' + e.estimateNo].length + ')' : '') + '</a>');
@@ -2691,6 +2727,9 @@
   }
 
   function viewMe() {
+    return approvalsCard() + viewMeInner();
+  }
+  function viewMeInner() {
     const u = S.user;
     const st = ui('me');
     if (!st.month) st.month = lastMonth();
@@ -2902,6 +2941,9 @@
       { k: 'name', l: 'File', primary: true, f: (d) => '<a href="#" data-act="doc-view" data-id="' + esc(d.id) + '"><b>' + esc(d.name) + '</b></a>' + (d.notes ? '<div class="cell-sub">' + esc(d.notes) + '</div>' : '') },
       { k: 'kind', l: 'Type', f: (d) => '<span class="badge' + (d.kind === 'Approved design' ? ' good' : '') + '">' + esc(d.kind) + '</span>' + (d.estimateNo ? '<div class="cell-sub">' + esc(d.estimateNo) + '</div>' : '') },
       { k: 'createdAt', l: 'Uploaded', f: (d) => esc(fmtStamp(d.createdAt)) + '<div class="cell-sub">by ' + esc(userName(d.createdBy)) + '</div>' },
+      { k: 'status', l: 'Approval', v: (d) => d.status, f: (d) => (d.status ? '<span class="badge ' + (d.status === 'Approved' ? 'good' : d.status === 'Rejected' ? 'bad' : '') + '">' + esc(d.status === 'Pending' ? 'Waiting for approval' : d.status) + '</span>' +
+        (d.decidedBy ? '<div class="cell-sub">' + esc(userName(d.decidedBy)) + (d.decisionNote ? ' — ' + esc(d.decisionNote) : '') + '</div>' : '') +
+        (d.status === 'Pending' && S.approver && String(d.createdBy).toLowerCase() !== myEmail() ? '<div style="margin-top:4px"><button class="btn sm primary" data-act="doc-decide" data-d="Approved" data-id="' + esc(d.id) + '" data-key="' + esc(key) + '">Approve</button> <button class="btn sm" data-act="doc-decide" data-d="Rejected" data-id="' + esc(d.id) + '" data-key="' + esc(key) + '">Reject</button></div>' : '') : '') },
       { k: 'size', l: 'Size', r: true, v: (d) => num(d.size), f: (d) => fmtSize(num(d.size)) },
       { k: 'act', l: '', f: (d) => '<button class="btn ghost sm" data-act="doc-view" data-id="' + esc(d.id) + '">' + icon('download') + 'Open</button>' +
         (canWrite() || String(d.createdBy).toLowerCase() === myEmail() ? '<button class="btn ghost sm icon danger" title="Delete" data-act="doc-del" data-id="' + esc(d.id) + '" data-key="' + esc(key) + '">' + icon('trash') + '</button>' : '') },
@@ -3845,6 +3887,20 @@
       case 'guide-print': document.body.classList.add('print-guide'); window.print(); setTimeout(() => document.body.classList.remove('print-guide'), 500); break;
       case 'doc-view': e.preventDefault(); viewDoc(el.dataset.id); break;
       case 'doc-upload': uploadDocs(el.closest('[data-doc-form]')); break;
+      case 'doc-decide': {
+        const note = el.dataset.d === 'Rejected' ? prompt('Why is it rejected? (the person who uploaded it gets this note)') : '';
+        if (note === null) break;
+        el.disabled = true;
+        try {
+          const r = await api('docDecide', { id: el.dataset.id, decision: el.dataset.d, note: note || '' });
+          const key = el.dataset.key;
+          if (key && S.docs[key]) S.docs[key] = S.docs[key].map((x) => (x.id === r.doc.id ? r.doc : x));
+          S.pendingApprovals = r.pending || [];
+          toast(el.dataset.d + ' — ' + userName(r.doc.createdBy) + ' gets an email');
+          renderShell(); renderPage();
+        } catch (err) { toast(err.message, true); el.disabled = false; }
+        break;
+      }
       case 'doc-del': {
         const key = el.dataset.key;
         const d = (S.docs[key] || []).find((x) => x.id === el.dataset.id);
