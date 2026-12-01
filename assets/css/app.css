@@ -516,3 +516,10 @@ textarea.ainput { resize: vertical; display: block; }
 .place-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
 .place-opt { display: flex; align-items: center; gap: 8px; border: 1px solid var(--border); border-radius: 10px; padding: 12px; cursor: pointer; font-weight: 600; }
 .place-opt:has(input:checked) { border-color: var(--brand, #c00000); background: rgba(192, 0, 0, .06); }
+
+/* Client money flow */
+.flow-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 20px; }
+.flow-grid h3 { margin: 0 0 2px; font-size: 15px; }
+.flow-row { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; font-size: 13px; margin-bottom: 6px; }
+.flow-bar { grid-column: 1 / -1; height: 5px; background: var(--surface-2); border-radius: 3px; overflow: hidden; }
+.flow-bar i { display: block; height: 100%; background: var(--brand, #c00000); opacity: .55; border-radius: 3px; }

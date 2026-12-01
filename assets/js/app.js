@@ -342,6 +342,40 @@
   // ---------------------------------------------------------------------------
   // Calculations
   // ---------------------------------------------------------------------------
+  // How a payment was made, read from the entry (Day Book lines say "Payment to UPI …", "NEFT", "Cash").
+  function payMode(r) {
+    if (r.mode) return /bank|neft|rtgs|imps/i.test(r.mode) ? 'Bank (NEFT/RTGS/IMPS)' : r.mode;
+    const t = [r.description, r.reference, r.notes].join(' ');
+    return /credit card/i.test(t) ? 'Card' : /\bupi\b|@/i.test(t) ? 'UPI' : /neft|rtgs|imps|bank/i.test(t) ? 'Bank (NEFT/RTGS/IMPS)' : /cash/i.test(t) ? 'Cash' : 'Not stated';
+  }
+  // Who was paid: the vendor, else the name after "Payment to UPI/NEFT/…" in the entry.
+  function payee(w) {
+    const raw = w.vendor || ((String(w.description || '').match(/(?:payment(?:\s+made)?|paid)\s+to\s+(?:upi|neft|imps|rtgs|cash|bank)?\s*([^—|(\n]+)/i) || [])[1]) || String(w.description || '').split(/[—|(]/)[0];
+    const STOP = ['for', 'site', 'ji', 'sir', 'material', 'materials', 'advance', 'adv', 'payment', 'paid', 'to', 'the', 'of', 'and'];
+    const words = [];
+    for (const x of String(raw).replace(/[&,.]/g, ' ').split(/\s+/).filter(Boolean)) {
+      const lw = x.toLowerCase();
+      if (STOP.includes(lw) || /\d/.test(x) || (words.length && /^(dwarka|noida|delhi|mohit|mridul|sector)$/.test(lw))) break;
+      words.push(lw.charAt(0).toUpperCase() + lw.slice(1));
+      if (words.length === 3) break;
+    }
+    return words.join(' ') || w.costType || 'Other';
+  }
+  function moneyFlowHtml(s) {
+    const group = (arr, key, amt) => { const o = {}; arr.forEach((r) => { const k = key(r); o[k] = (o[k] || 0) + num(r[amt || 'amount']); }); return Object.keys(o).map((k) => [k, o[k]]).sort((a, b) => b[1] - a[1]); };
+    const bar = (rowsArr, total, cls) => rowsArr.map((r) => '<div class="flow-row"><span>' + esc(r[0]) + '</span><span class="num ' + (cls || '') + '">' + inr(r[1]) + '</span><div class="flow-bar"><i style="width:' + (total ? Math.max(2, Math.round(r[1] / total * 100)) : 0) + '%"></i></div></div>').join('') || '<div class="small muted">Nothing yet</div>';
+    const inMode = group(s.pays, payMode);
+    const outType = group(s.work, (w) => w.costType || 'Other');
+    const outMode = group(s.work, payMode);
+    const outWho = group(s.work, payee).slice(0, 8);
+    return '<div class="card" style="margin-bottom:16px"><div class="card-head"><h2>Money flow</h2><span class="badge ' + (s.received - s.cost >= 0 ? 'good' : 'bad') + '">Received − spent: ' + inr(s.received - s.cost) + '</span></div><div class="card-body flow-grid">' +
+      '<div><h3>Money in · ' + inr(s.received) + '</h3><div class="small muted" style="margin-bottom:6px">How the client paid</div>' + bar(inMode, s.received, 'pos') + '</div>' +
+      '<div><h3>Money out · ' + inr(s.cost) + '</h3><div class="small muted" style="margin-bottom:6px">On what</div>' + bar(outType, s.cost, 'neg') +
+      '<div class="small muted" style="margin:10px 0 6px">How it was paid</div>' + bar(outMode, s.cost, 'neg') + '</div>' +
+      '<div><h3>Paid to (top ' + outWho.length + ')</h3><div class="small muted" style="margin-bottom:6px">Labour, vendors and shops</div>' + bar(outWho, s.cost, 'neg') + '</div>' +
+      '</div></div>';
+  }
+
   function clientStats(c) {
     const work = rows('ClientWork').filter((w) => w.clientId === c.id);
     const pays = rows('ClientPayments').filter((p) => p.clientId === c.id);
@@ -951,12 +985,13 @@
     ['estimates', 'Estimates', 'estimate', false],
     ['clients', 'Clients', 'clients', true],
     ['office', 'Office expenses', 'office', true],
+    ['bank', 'Bank check', 'pay', true],
     ['salary', 'Employees & salary', 'salary', true],
     ['attendance', 'Attendance', 'attendance', false],
     ['sheet', 'Sheet data', 'sheet', true],
     ['settings', 'Settings', 'settings', false],
   ];
-  const ACCOUNT_PAGES = ['dashboard', 'clients', 'office', 'salary', 'employees', 'expenses', 'sheet'];
+  const ACCOUNT_PAGES = ['dashboard', 'clients', 'office', 'salary', 'employees', 'expenses', 'sheet', 'bank'];
   const homePage = () => (seesAccounts() ? 'dashboard' : 'me');
 
   function route() {
@@ -981,7 +1016,7 @@
   }
 
   // The dashboard needs the Apps Script code from this same release.
-  const NEEDED_API = '2026-11-25.4';
+  const NEEDED_API = '2026-12-01.2';
   function backendNotice() {
     if (DEMO || !S.user || !canWrite()) return '';
     const v = S.apiVersion || 'old';
@@ -1009,7 +1044,7 @@
     if (ACCOUNT_PAGES.includes(r.page) && !seesAccounts()) { location.replace('#/' + homePage()); r = route(); }
     document.body.classList.remove('print-estimate');
     $$('.nav a').forEach((a) => a.classList.toggle('active', a.dataset.nav === r.page || ((r.page === 'employees' || r.page === 'expenses') && a.dataset.nav === 'salary')));
-    const views = { dashboard: viewDashboard, clients: r.id ? viewClient : viewClients, office: viewOffice, salary: viewSalary, employees: viewEmployee, expenses: () => { ui('salary').tab = 'expenses'; return viewSalary(); }, sheet: viewSheet, settings: viewSettings, estimates: viewEstimates, attendance: viewAttendance, me: viewMe };
+    const views = { dashboard: viewDashboard, clients: r.id ? viewClient : viewClients, office: viewOffice, salary: viewSalary, employees: viewEmployee, bank: viewBank, expenses: () => { ui('salary').tab = 'expenses'; return viewSalary(); }, sheet: viewSheet, settings: viewSettings, estimates: viewEstimates, attendance: viewAttendance, me: viewMe };
     const fn = views[r.page] || views[homePage()];
     try {
       page.innerHTML = backendNotice() + fn(r.id);
@@ -1231,6 +1266,7 @@
       { k: 'cost', l: 'Site cost', r: true, total: true, v: (x) => x.cost, f: (x) => inr(x.cost) },
       { k: 'received', l: 'Received', r: true, total: true, v: (x) => x.received, f: (x) => inr(x.received) },
       { k: 'due', l: 'Due', r: true, total: true, v: (x) => x.due, f: (x) => '<span class="' + (x.due > 0 ? 'neg' : '') + '">' + inr(x.due) + '</span>' },
+      { k: 'cash', l: 'Received − spent', r: true, total: true, v: (x) => x.received - x.cost, f: (x) => '<span class="' + (x.received - x.cost < 0 ? 'neg' : 'pos') + '">' + inr(x.received - x.cost) + '</span>' },
     ], filtered, { onRow: 'open-client', name: 'Clients', sort: { k: 'name', dir: 'asc' }, empty: all.length ? 'No clients match the filters' : 'No clients yet — add your first client' }) + '</div>';
     return h;
   }
@@ -1259,6 +1295,7 @@
       kpi('Margin', inr(s.margin), s.approved ? Math.round(s.margin / s.approved * 100) + '% of approved' : '', s.margin >= 0 ? 'good' : 'bad') +
       '</div>';
 
+    h += moneyFlowHtml(s);
     const pre = { clientId: c.id };
     h += '<div class="page-actions" style="margin-bottom:12px">' + addBtn('ClientWork', 'Add labour / material', pre) + addBtn('ClientPayments', 'Add payment received', pre) + '</div>';
     const linkedEst = clientEstimates(c);
@@ -1351,6 +1388,181 @@
     ], filtered, { actions: (r) => rowActions(r._emp ? 'EmployeeExpenses' : 'OfficeExpenses', r._emp ? byId('EmployeeExpenses', r.id) : r), name: 'Office expenses', sort: { k: 'date', dir: 'desc' }, empty: 'No office expenses in this period' }) + '</div>';
     if (empTotal) h += '<p class="small muted">“Bought by employees” = things an employee paid for with their own money (Employees &amp; salary → Expenses, with an office category). They are paid back with that month’s salary, so on the Dashboard this money counts as office spending, not salary — nothing is counted twice.</p>';
     return h;
+  }
+
+
+  // ---------------------------------------------------------------------------
+  // Bank check: read the bank's PDF statement in the browser, match every line
+  // with the Day Book, and add the missing ones to the Day Book.
+  // ---------------------------------------------------------------------------
+  const PDFJS = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/';
+  let pdfJsReady = null;
+  function loadPdfJs() {
+    if (window.pdfjsLib) return Promise.resolve();
+    if (!pdfJsReady) {
+      pdfJsReady = new Promise((ok, fail) => {
+        const sc = document.createElement('script');
+        sc.src = PDFJS + 'pdf.min.js';
+        sc.onload = () => { window.pdfjsLib.GlobalWorkerOptions.workerSrc = PDFJS + 'pdf.worker.min.js'; ok(); };
+        sc.onerror = () => { pdfJsReady = null; fail(new Error('Could not load the PDF reader — check the internet and try again')); };
+        document.head.appendChild(sc);
+      });
+    }
+    return pdfJsReady;
+  }
+
+  async function readStatementPdf(file) {
+    await loadPdfJs();
+    const pdf = await window.pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise;
+    const items = [];
+    for (let p = 1; p <= pdf.numPages; p++) {
+      const page = await pdf.getPage(p);
+      const tc = await page.getTextContent();
+      tc.items.forEach((it) => { const s = String(it.str || '').trim(); if (s) items.push({ s, x: it.transform[4], y: it.transform[5], w: it.width || 0, p }); });
+    }
+    return parseStatement(items);
+  }
+
+  // Statement table: Date | Value date | Particulars | Tran type (C/D) | Cheque | Withdrawals | Deposits | Balance.
+  // Columns come from the heading; every transaction is found by its Balance figure,
+  // and the other cells of that row are the items nearest to it.
+  function parseStatement(items) {
+    const MON = { JAN: 1, FEB: 2, MAR: 3, APR: 4, MAY: 5, JUN: 6, JUL: 7, AUG: 8, SEP: 9, OCT: 10, NOV: 11, DEC: 12 };
+    const isNum = (s) => /^-?[\d,]*\.?\d+$/.test(s);
+    const toNum = (s) => Number(String(s).replace(/,/g, ''));
+    const cx = (it) => it.x + (it.w || 0) / 2;
+    const find = (re) => items.find((it) => re.test(it.s));
+    const hBal = find(/^Balance$/i), hW = find(/^Withdrawals?$/i), hD = find(/^Deposits?$/i), hPart = find(/^Particulars$/i);
+    if (!hBal || !hW || !hD || !hPart) return { lines: [], error: 'Could not find the columns (Particulars, Withdrawals, Deposits, Balance)' };
+    const hTran = items.find((it) => /^(Tran|Type)$/i.test(it.s) && it.p === hPart.p) || hPart;
+    const hCheque = items.find((it) => /^Cheque$/i.test(it.s) && it.p === hPart.p);
+    const hDates = items.filter((it) => it.p === hPart.p && /^(Date|Value)$/i.test(it.s) && Math.abs(it.y - hPart.y) < 12).sort((a, b) => a.x - b.x);
+    const dateRight = hDates.length >= 2 ? (cx(hDates[0]) + cx(hDates[1])) / 2 : hPart.x - 40; // date column ends here
+    const partLeft = hDates.length >= 2 ? (cx(hDates[hDates.length - 1]) + cx(hPart)) / 2 : dateRight;
+    const tranLeft = hCheque && hTran !== hPart ? cx(hTran) - (cx(hCheque) - cx(hTran)) / 2 : (cx(hPart) + cx(hW)) / 2;
+    const numCols = [['dr', cx(hW)], ['cr', cx(hD)], ['bal', cx(hBal)]];
+    const colOf = (it) => numCols.reduce((best, c) => (Math.abs(cx(it) - c[1]) < Math.abs(cx(it) - best[1]) ? c : best), numCols[0])[0];
+    const headY = hPart.y;
+    const body = items.filter((it) => !(it.p === hPart.p && it.y >= headY - 8));
+    const skipY = body.filter((it) => /GRAND|TOTAL|Abbreviation|^Page \d+ of \d+$/i.test(it.s)).map((it) => [it.p, it.y]);
+    const live = body.filter((it) => !skipY.some((sy) => sy[0] === it.p && Math.abs(sy[1] - it.y) < 3));
+    const anchors = live.filter((it) => isNum(it.s) && it.x > tranLeft && colOf(it) === 'bal').sort((a, b) => a.p - b.p || b.y - a.y);
+    if (!anchors.length) return { lines: [], error: 'No transactions found' };
+    const gaps = [];
+    for (let k = 1; k < anchors.length; k++) if (anchors[k].p === anchors[k - 1].p) gaps.push(anchors[k - 1].y - anchors[k].y);
+    gaps.sort((a, b) => a - b);
+    const rowH = gaps.length ? gaps[Math.floor(gaps.length / 2)] : 40;
+    const rowsOf = anchors.map(() => []);
+    live.forEach((it) => {
+      let best = -1, dist = 1e9;
+      anchors.forEach((a, k) => { if (a.p === it.p && Math.abs(a.y - it.y) < dist) { dist = Math.abs(a.y - it.y); best = k; } });
+      if (best >= 0 && dist <= rowH * 1.2) rowsOf[best].push(it);
+    });
+    const lines = [];
+    anchors.forEach((a, k) => {
+      const cell = rowsOf[k].sort((p, q) => q.y - p.y || p.x - q.x);
+      const dateTxt = cell.filter((it) => cx(it) < dateRight).map((it) => it.s).join('').replace(/\s+/g, '');
+      const dm = dateTxt.match(/(\d{1,2})-?([A-Za-z]{3})-?(\d{4}|\d{2})/);
+      if (!dm || !MON[dm[2].toUpperCase()]) return;
+      const yr = dm[3].length === 2 ? '20' + dm[3] : dm[3];
+      const date = yr + '-' + String(MON[dm[2].toUpperCase()]).padStart(2, '0') + '-' + dm[1].padStart(2, '0');
+      const type = cell.find((it) => /^[CD]$/.test(it.s) && it.x >= tranLeft - 2);
+      let dr = 0, cr = 0;
+      cell.filter((it) => isNum(it.s) && it.x > tranLeft && it !== a).forEach((it) => { const c = colOf(it); if (c === 'dr') dr = toNum(it.s); if (c === 'cr') cr = toNum(it.s); });
+      if (!dr && !cr) return;
+      const vdPiece = (t) => /^\d{1,2}-$|^[A-Za-z]{3}-\d{2}$|^\d{1,2}-[A-Za-z]{3}-?(\d{2})?$|^\d{1,2}:\d{2}(:\d{2})?(\s*[AP]M)?$|^[AP]M$/i.test(t);
+      const text = cell.filter((it) => cx(it) >= dateRight && it.x < tranLeft - 2 && it !== type && !(cx(it) < partLeft && vdPiece(it.s))).map((it) => it.s).join(' ').replace(/\s+/g, ' ').trim();
+      lines.push({ date, text, dr, cr, type: type ? type.s : '', balance: toNum(a.s) });
+    });
+    let chainBad = 0;
+    for (let i = 1; i < lines.length; i++) {
+      const p = lines[i - 1], b = lines[i];
+      if (Math.abs(p.balance + b.cr - b.dr - b.balance) > 0.02) chainBad++;
+    }
+    let grandW = null, grandD = null;
+    const g = items.find((it) => /GRAND/i.test(it.s));
+    if (g) {
+      items.filter((it) => it.p === g.p && Math.abs(it.y - g.y) < 4 && isNum(it.s)).forEach((it) => { const c = colOf(it); if (c === 'dr') grandW = toNum(it.s); if (c === 'cr') grandD = toNum(it.s); });
+    }
+    return { lines: lines.map((l) => ({ date: l.date, text: l.text, dr: l.dr, cr: l.cr, balance: l.balance })), chainBad, grandW, grandD };
+  }
+
+  const BANK_KIND = { payment: 'Client payment', site: 'Site cost', office: 'Office expense', salary: 'Salary', advance: 'Advance', ignore: 'Not counted', expense: 'Employee expense' };
+
+  async function bankRunCheck() {
+    const b = S.bank;
+    const r = await api('bankCheck', { lines: b.lines.map((l) => ({ date: l.date, dr: l.dr, cr: l.cr, text: l.text, remark: l.remark || '' })) });
+    r.lines.forEach((x, i) => {
+      const l = b.lines[i];
+      l.found = x.found; l.goesTo = x.goesTo; l.narration = x.narration;
+      if (!l.remarkTouched) l.remark = x.remark || '';
+      if (l.add === undefined) l.add = !x.found;
+      if (x.found) l.add = false;
+    });
+    b.checkedAt = Date.now();
+  }
+
+  function viewBank() {
+    if (!canWrite()) return '<div class="empty">Only Admin and Accountant can use the bank check.</div>';
+    const b = S.bank;
+    let h = pageHead('Bank check', 'Upload the bank statement — every line is matched with the Day Book, and the missing ones can be added in one click', '');
+    h += '<div class="card" style="margin-bottom:16px"><div class="card-body" style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">' +
+      '<label class="btn primary" style="cursor:pointer">' + icon('plus') + (b ? 'Upload another statement' : 'Upload bank statement (PDF)') + '<input type="file" id="bank-file" accept="application/pdf,.pdf" hidden></label>' +
+      '<span class="small muted">The PDF is read in your browser. Nothing is saved until you press “Add to the Day Book”.</span></div></div>';
+    if (!b) return h + '<div class="empty">No statement loaded yet.</div>';
+    if (b.loading) return h + '<div class="empty">' + esc(b.loading) + '</div>';
+    const ls = b.lines;
+    const W = round2(sum(ls, 'dr')), D = round2(sum(ls, 'cr'));
+    const okTotals = b.grandW === null || (Math.abs(b.grandW - W) < 0.02 && Math.abs(b.grandD - D) < 0.02);
+    const miss = ls.filter((l) => !l.found), found = ls.filter((l) => l.found);
+    h += '<div class="kpis">' +
+      kpi('Bank lines', String(ls.length), esc(b.name) + (ls.length ? ' · ' + fmtDate(ls[0].date) + ' – ' + fmtDate(ls[ls.length - 1].date) : '')) +
+      kpi('Money out', inr(W), b.grandW !== null ? (okTotals ? '✓ matches the statement total' : '⚠ statement total ' + inr(b.grandW)) : '', okTotals ? '' : 'bad') +
+      kpi('Money in', inr(D), b.grandD !== null ? (okTotals ? '✓ matches the statement total' : '⚠ statement total ' + inr(b.grandD)) : '', okTotals ? 'good' : 'bad') +
+      kpi('Already in the Day Book', String(found.length), b.checkedAt ? 'same amount, within 4 days' : 'checking…', 'good') +
+      kpi('Missing from the Day Book', String(miss.length), inr(sum(miss, 'dr')) + ' out · ' + inr(sum(miss, 'cr')) + ' in', miss.length ? 'bad' : 'good') + '</div>';
+    if (b.chainBad) h += '<div class="notice" style="margin-bottom:12px">⚠ ' + b.chainBad + ' line(s) could not be read cleanly (balance does not follow). Check them in the PDF.</div>';
+    if (miss.length) {
+      const sel = miss.filter((l) => l.add).length;
+      h += '<div class="card" style="margin-bottom:16px"><div class="card-head"><h2>Not in the Day Book (' + miss.length + ')</h2><div class="sp">' +
+        '<button class="btn sm" data-act="bank-recheck">' + icon('refresh') + 'Check again</button>' +
+        '<button class="btn sm primary" data-act="bank-add"' + (sel ? '' : ' disabled') + '>' + icon('plus') + 'Add ' + sel + ' to the Day Book</button></div></div>' +
+        '<p class="small muted" style="margin:0 14px 8px">Type who / which site in “Remark” (e.g. <i>Mridul Sharma ( Dwarka Site )</i>, <i>Saban Jha Salary</i>, <i>Office Rent</i>) — the sorting rules use it, and the dashboard remembers it for this UPI id / name next time. Press “Check again” to see where it will go.</p>' +
+        dataTable('bank-miss', [
+          { k: 'add', l: '', f: (l) => '<input type="checkbox" data-bank-add="' + ls.indexOf(l) + '"' + (l.add ? ' checked' : '') + ' aria-label="Add">' },
+          { k: 'date', l: 'Date', f: (l) => esc(fmtDate(l.date)), csv: (l) => l.date },
+          { k: 'text', l: 'Bank narration', primary: true, f: (l) => '<b>' + esc(l.narration || l.text) + '</b><div class="cell-sub">' + esc(l.text) + '</div>' },
+          { k: 'remark', l: 'Remark (who / which site)', v: (l) => l.remark, f: (l) => '<input class="input" style="min-width:200px" list="bank-targets" data-bank-remark="' + ls.indexOf(l) + '" value="' + esc(l.remark || '') + '">' },
+          { k: 'goes', l: 'Goes to', v: (l) => (l.goesTo ? l.goesTo.kind : ''), f: (l) => (l.goesTo ? '<span class="badge' + (l.goesTo.kind === 'ignore' ? '' : l.goesTo.target === 'Unassigned site work' ? ' bad' : ' good') + '">' + esc(BANK_KIND[l.goesTo.kind] || l.goesTo.kind) + '</span><div class="cell-sub">' + esc(l.goesTo.target) + '</div>' : '') },
+          { k: 'out', l: 'Out', r: true, total: true, v: (l) => l.dr, f: (l) => (l.dr ? '<span class="neg">' + inr(l.dr) + '</span>' : '') },
+          { k: 'in', l: 'In', r: true, total: true, v: (l) => l.cr, f: (l) => (l.cr ? '<span class="pos">' + inr(l.cr) + '</span>' : '') },
+        ], miss, { name: 'Bank lines not in the Day Book', sort: { k: 'date', dir: 'asc' }, pageSize: 50 }) + '</div>';
+      h += '<datalist id="bank-targets">' + rows('Clients').map((c) => '<option value="' + esc(c.name) + '">').join('') + rows('Employees').map((e) => '<option value="' + esc(e.name + ' Salary') + '"><option value="' + esc(e.name + ' Advance') + '">').join('') + list('officeCategories').map((c) => '<option value="' + esc(c) + '">').join('') + '</datalist>';
+    } else h += '<div class="notice" style="margin-bottom:16px">✓ Every bank line is in the Day Book.</div>';
+    if (found.length) {
+      h += '<details class="card"><summary class="card-head" style="cursor:pointer"><h2>Already in the Day Book (' + found.length + ')</h2></summary>' + dataTable('bank-found', [
+        { k: 'date', l: 'Bank date', f: (l) => esc(fmtDate(l.date)), csv: (l) => l.date },
+        { k: 'text', l: 'Bank narration', primary: true, f: (l) => esc(l.text) },
+        { k: 'db', l: 'Day Book line', f: (l) => esc(fmtDate(l.found.date)) + ' · ' + esc(l.found.narration) + '<div class="cell-sub">' + esc(l.found.remarks) + ' · row ' + esc(l.found.row) + '</div>' },
+        { k: 'amt', l: 'Amount', r: true, v: (l) => l.dr || l.cr, f: (l) => (l.dr ? '<span class="neg">−' + inr(l.dr) + '</span>' : '<span class="pos">+' + inr(l.cr) + '</span>') },
+      ], found, { name: 'Bank lines in the Day Book', sort: { k: 'date', dir: 'asc' }, pageSize: 50 }) + '</details>';
+    }
+    return h;
+  }
+
+  async function bankLoadFile(file) {
+    if (!file) return;
+    S.bank = { name: file.name, lines: [], loading: 'Reading ' + file.name + '…' };
+    renderPage();
+    try {
+      const st = await readStatementPdf(file);
+      if (!st.lines.length) throw new Error((st.error ? st.error + '. ' : '') + 'Is this the bank statement (with Date, Particulars, Withdrawals, Deposits, Balance)?');
+      S.bank = { name: file.name, lines: st.lines, grandW: st.grandW, grandD: st.grandD, chainBad: st.chainBad, loading: 'Matching ' + st.lines.length + ' lines with the Day Book…' };
+      renderPage();
+      await bankRunCheck();
+      S.bank.loading = '';
+    } catch (e) { toast(e.message, true); S.bank = null; }
+    renderPage();
   }
 
   // ---------------------------------------------------------------------------
@@ -3651,6 +3863,26 @@
         if (!confirm('Go back to the built-in estimate template?')) break;
         try { const r = await api('saveSettings', { settings: { estimateTemplate: null } }); S.settings = r.settings; toast('Template reset'); renderPage(); } catch (err) { toast(err.message, true); }
         break;
+      case 'bank-recheck':
+        el.disabled = true;
+        try { await bankRunCheck(); } catch (err) { toast(err.message, true); }
+        renderPage();
+        break;
+      case 'bank-add': {
+        const b = S.bank;
+        const n = b.lines.filter((l) => l.add && !l.found).length;
+        if (!n || !confirm('Add ' + n + ' bank line(s) to the Day Book? They are then sorted into clients, office, salary… by the rules.')) break;
+        el.disabled = true; el.textContent = 'Adding…';
+        try {
+          const r = await api('bankAdd', { lines: b.lines.map((l) => ({ date: l.date, dr: l.dr, cr: l.cr, text: l.text, remark: l.remark || '', add: !!l.add && !l.found })) });
+          toast(r.added + ' line(s) added to the Day Book — sorting them now…');
+          await runDayBookSync(true);
+          b.lines.forEach((l) => { delete l.add; });
+          await bankRunCheck();
+        } catch (err) { toast(err.message, true); }
+        renderPage();
+        break;
+      }
       case 'att-add-net': {
         const ips = S.ips && S.ips.list;
         if (!ips || !ips.length || !confirm('Save this internet connection (' + ips.join(', ') + ') as the office network?\n\nDo this only while you are in the office.')) break;
@@ -3771,6 +4003,13 @@
   });
   window.addEventListener('beforeunload', (e) => { if (S.est && S.est.editing && S.est.dirty) { e.preventDefault(); e.returnValue = ''; } });
   document.addEventListener('change', (e) => { if (e.target.matches('[data-filter]') && e.target.type !== 'search') onFilter(e); });
+  document.addEventListener('change', (e) => {
+    if (e.target.id === 'bank-file') { bankLoadFile(e.target.files[0]); return; }
+    if (e.target.matches('[data-bank-add]') && S.bank) { S.bank.lines[Number(e.target.dataset.bankAdd)].add = e.target.checked; renderPage(); }
+  });
+  document.addEventListener('input', (e) => {
+    if (e.target.matches('[data-bank-remark]') && S.bank) { const l = S.bank.lines[Number(e.target.dataset.bankRemark)]; l.remark = e.target.value; l.remarkTouched = true; }
+  });
   document.addEventListener('change', (e) => { if (e.target.matches('[data-act-change=sheet-tab]')) { ui('sheet').q = ''; loadSheetTab(e.target.value); } });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && $('#modal-root').innerHTML) closeModal(); });
   window.addEventListener('hashchange', () => { closeModal(); S.estError = null; renderPage(); window.scrollTo(0, 0); });

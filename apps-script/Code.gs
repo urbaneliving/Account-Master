@@ -7,7 +7,7 @@
  * the Web App URL in assets/js/config.js.
  */
 
-const API_VERSION = '2026-11-25.4';
+const API_VERSION = '2026-12-01.2';
 const DOCS_FOLDER = 'Urbane Living - Client Documents';
 const MAX_DOC_BYTES = 10 * 1024 * 1024;
 const SPREADSHEET_ID = '1MAtOq_XKFCRWr7cMFMWYiEVXl71C9tokYj2NCeA2pkQ';
@@ -202,6 +202,8 @@ function route_(req) {
     case 'mirrorSyncAll': return mirrorSyncAll_(user);
     case 'dayBookSync': needRole_(user, WRITE_ROLES); return { result: syncDayBook_(user) };
     case 'dayBookPreview': needRole_(user, WRITE_ROLES); return { rows: previewDayBook_() };
+    case 'bankCheck': needRole_(user, WRITE_ROLES); return { lines: bankCheck_(req.lines) };
+    case 'bankAdd': return bankAdd_(user, req.lines);
     case 'guidesList': return { guides: guidesList_() };
     case 'guideSave': return guideSave_(user, req.guide);
     case 'guideDelete': return guideDelete_(user, req.id);
@@ -2368,6 +2370,147 @@ function releaseSync_() {
 function autoSyncDayBook() {
   const cfg = readSettings_().mirror;
   if (cfg.readEnabled) syncDayBook_();
+}
+
+// ---------------------------------------------------------------------------
+// Bank statement check. The browser reads the bank's PDF statement; here each
+// bank line is matched with the Day Book (same amount, same direction, date
+// within 4 days). Lines the Day Book does not have can be added to it, and the
+// normal Day Book sync then sorts them into clients, office, salary...
+// ---------------------------------------------------------------------------
+function bankLines_(lines) {
+  return (lines || []).slice(0, 2000).map(function (l) {
+    l = l || {};
+    const date = String(l.date || '').slice(0, 10);
+    return {
+      date: /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : '',
+      dr: Math.round((Number(l.dr) || 0) * 100) / 100, cr: Math.round((Number(l.cr) || 0) * 100) / 100,
+      text: String(l.text || '').slice(0, 300), remark: String(l.remark || '').slice(0, 200),
+    };
+  });
+}
+
+// One Day Book line per bank line. Best first: same amount and a shared name
+// on the same day, then the same day, then up to 4 days apart.
+function matchBank_(bank, book) {
+  const used = {};
+  const out = bank.map(function () { return null; });
+  const t = function (x) { return new Date(x + 'T00:00:00').getTime(); };
+  const words = function (x) { return String(x).toLowerCase().split(/[^a-z]+/).filter(function (w) { return w.length >= 4 && ['being', 'payment', 'received', 'from', 'upiout', 'bank', 'neft', 'rtgs', 'imps', 'site', 'advance', 'salary'].indexOf(w) < 0; }); };
+  const passes = [{ days: 0, name: true }, { days: 0, name: false }, { days: 4, name: true }, { days: 4, name: false }];
+  passes.forEach(function (ps) {
+    bank.forEach(function (b, i) {
+      if (out[i] || !b.date) return;
+      const bw = words(b.text + ' ' + (b.remark || ''));
+      let best = -1, gap = 1e15;
+      book.forEach(function (d, k) {
+        if (used[k]) return;
+        const same = b.dr ? Math.abs(d.dr - b.dr) < 0.01 && !d.cr : Math.abs(d.cr - b.cr) < 0.01 && !d.dr;
+        if (!same) return;
+        const g = Math.abs(t(d.date) - t(b.date));
+        if (g > ps.days * 86400000) return;
+        if (ps.name) { const dw = words(d.narration + ' ' + d.remarks); if (!bw.some(function (w) { return dw.indexOf(w) >= 0; })) return; }
+        if (g < gap) { gap = g; best = k; }
+      });
+      if (best >= 0) { used[best] = true; out[i] = book[best]; }
+    });
+  });
+  return out;
+}
+
+// Who a bank line is for: the UPI id (+ its note) or the NEFT name. Learned from
+// Day Book lines already matched, and from remarks typed on the Bank check page.
+function payeeKeys_(text) {
+  const t = String(text);
+  // a PDF can break a line inside a word ("t ile la"): UPI ids and notes are read without spaces
+  const upi = t.replace(/\s+/g, '').match(/^UPI(?:OUT|\s*IN)\/\d+\/([^/@]+)@[^/]*\/([^/]*)/i);
+  if (upi) return [upi[1].toLowerCase() + '|' + upi[2].trim().toLowerCase(), upi[1].toLowerCase()];
+  const nft = t.match(/^(?:NFT|RTG|RTGS|NEFT)\/[A-Z0-9]+[ /]([A-Za-z .]+?)(?:\s+[A-Z]{4}0|\/|$)/i);
+  if (nft) return [nft[1].trim().toLowerCase()];
+  return [];
+}
+function learnedRemark_(learned, text) {
+  const k = payeeKeys_(text).filter(function (x) { return learned[x]; })[0];
+  return k ? learned[k] : '';
+}
+
+// Bank-style text (UPI handle, NEFT name) → words the sorting rules understand.
+function bankNarration_(b) {
+  const t = b.text;
+  const upi = t.match(/^UPI(OUT|\s*IN)\/\d+\/([^/]+)\/([^/]*)/i);
+  const nft = t.match(/^(?:NFT|RTG|RTGS|NEFT)\/[A-Z0-9]+[ /]([A-Za-z .]+?)(?:\s+[A-Z]{4}0|\/|$)/i);
+  let who = '';
+  if (upi) who = (upi[2].split('@')[0] + ' ' + upi[3]).replace(/[-_.]+/g, ' ');
+  else if (nft) who = nft[1];
+  const mode = /^UPI/i.test(t) ? 'UPI' : /^NFT|^NEFT/i.test(t) ? 'NEFT' : /^RTG/i.test(t) ? 'RTGS' : /IMPS/i.test(t) ? 'IMPS' : /^CHRG/i.test(t) ? 'Bank charge' : 'Bank';
+  return 'Being ' + (b.cr ? 'Received From ' : 'Payment to ') + mode + ' ' + (who.trim() || t);
+}
+
+function bankCheck_(lines) {
+  const bank = bankLines_(lines);
+  if (!bank.some(function (b) { return b.date && (b.dr || b.cr); })) throw err_('No bank lines found in the file');
+  const cfg = readSettings_().mirror;
+  const m = mirrorSheet_(cfg, true);
+  const book = m.sh ? readDayBookLines_(m) : [];
+  const hits = matchBank_(bank, book);
+  const rules = dayBookRules_();
+  // learn who each UPI id / NEFT name is from the lines the Day Book already has
+  const learned = settingJson_('bankPayees', {});
+  let learnt = 0;
+  bank.forEach(function (b, i) {
+    const h = hits[i];
+    if (!h || !(h.remarks || h.narration)) return;
+    payeeKeys_(b.text).forEach(function (k) { if (!learned[k]) { learned[k] = String(h.remarks || h.narration).slice(0, 120); learnt++; } });
+  });
+  if (learnt) writeSettings_({ email: 'bank-check' }, [['bankPayees', learned]]);
+  return bank.map(function (b, i) {
+    const h = hits[i];
+    const narration = bankNarration_(b);
+    const remark = h ? '' : b.remark || learnedRemark_(learned, b.text) || (/^CHRG/i.test(b.text) ? 'Bank charges' : '');
+    const c = h ? null : classifyLine_({ date: b.date, dr: b.dr, cr: b.cr, narration: narration, remarks: remark }, rules);
+    return {
+      date: b.date, dr: b.dr, cr: b.cr, text: b.text, narration: narration, remark: remark,
+      found: h ? { row: h.row, date: h.date, narration: h.narration, remarks: h.remarks } : null,
+      goesTo: c ? { kind: c.kind, target: c.client || c.employee || c.category || c.why || '' } : null,
+    };
+  });
+}
+
+function bankAdd_(user, lines) {
+  needRole_(user, WRITE_ROLES);
+  const bank = bankLines_(lines);
+  if (!bank.some(function (b, i) { return lines[i] && lines[i].add !== false; })) throw err_('Nothing to add');
+  const cfg = readSettings_().mirror;
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const m = mirrorSheet_(cfg, true);
+    if (!m.sh) throw err_('No "' + cfg.tab + '" tab found');
+    const hits = matchBank_(bank, readDayBookLines_(m)); // never add a line twice
+    const rows = [];
+    const learned = settingJson_('bankPayees', {});
+    bank.forEach(function (b, i) {
+      if (hits[i] || !lines[i] || lines[i].add === false) return;
+      if (b.remark) payeeKeys_(b.text).forEach(function (k) { learned[k] = b.remark; });
+      if (!b.date || !(b.dr || b.cr)) return;
+      const p = b.date.split('-').map(Number);
+      const remark = b.remark || (/^CHRG/i.test(b.text) ? 'Bank charges' : 'From bank statement');
+      rows.push([new Date(p[0], p[1] - 1, p[2]), b.dr || '', b.cr || '', bankNarration_(b) + ' (' + b.text.slice(0, 80) + ')', remark]);
+    });
+    if (!rows.length) return { added: 0 };
+    const sh = m.sh;
+    const vals = sh.getRange(1, 1, Math.max(sh.getLastRow(), 1), 5).getValues();
+    let last = vals.length;
+    while (last > 1 && vals[last - 1].every(function (x) { return x === '' || x === null; })) last--;
+    const start = last + 1;
+    if (start + rows.length - 1 > sh.getMaxRows()) sh.insertRowsAfter(sh.getMaxRows(), rows.length + 20);
+    sh.getRange(start, 1, rows.length, 5).setValues(rows);
+    writeSettings_(user, [['bankPayees', learned]]);
+    audit_(user, 'create', 'Day Book', '', rows.length + ' lines added from the bank statement');
+    return { added: rows.length };
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 /** Run from the editor to sync now and see the result (or the error) in the Execution log. */
