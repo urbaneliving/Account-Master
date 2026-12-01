@@ -7,7 +7,7 @@
  * the Web App URL in assets/js/config.js.
  */
 
-const API_VERSION = '2026-12-01.3';
+const API_VERSION = '2026-12-01.5';
 const DOCS_FOLDER = 'Urbane Living - Client Documents';
 const MAX_DOC_BYTES = 10 * 1024 * 1024;
 const SPREADSHEET_ID = '1MAtOq_XKFCRWr7cMFMWYiEVXl71C9tokYj2NCeA2pkQ';
@@ -97,7 +97,7 @@ const SCHEMA = {
   LeaveRequests: {
     fields: 'id email name designation type fromDate:date toDate:date days:number reason status decidedBy decidedAt decisionNote ' + META_FIELDS,
   },
-  DayBookLinks: { fields: 'id hash kind recordTable recordId amount:number date:date summary ' + META_FIELDS },
+  DayBookLinks: { fields: 'id hash kind recordTable recordId amount:number date:date summary note ' + META_FIELDS },
   Settings: { fields: 'key value updatedBy updatedAt' },
   AuditLog: { fields: 'timestamp user action table recordId details' },
 };
@@ -372,6 +372,7 @@ function bootstrapRun_(user) {
     autoSync: WRITE_ROLES.indexOf(user.role) >= 0 ? ensureAutoSync_() : false,
     salarySheet: accounts ? salarySheetMonths_() : {},
     tabAdvances: accounts ? settingJson_('tabAdvances', {}) : {},
+    salaryLines: accounts ? salaryLines_() : [],
     leaveDays: accounts ? approvedLeaves_() : [],
     attendanceToday: attendanceToday_(user),
     users: users.map(function (u) {
@@ -1012,12 +1013,32 @@ function mySelf_(user) {
       return out;
     })(),
     leaveDays: approvedLeaves_().filter(function (l) { return l.employeeId === e.id; }),
+    salaryLines: salaryLines_(e.id),
   };
 }
 
 function settingJson_(key, dflt) {
   const row = readTable_('Settings').filter(function (r) { return r.key === key; })[0];
   try { return row ? JSON.parse(row.value) || dflt : dflt; } catch (e) { return dflt; }
+}
+
+// Each Day Book payment to an employee (salary, conveyance, part payments): one
+// row per payment, so the employee page can list them with dates and words.
+function salaryLines_(employeeId) {
+  const pays = {};
+  readTable_('SalaryPayments').forEach(function (p) { pays[p.id] = p; });
+  const out = [];
+  readTable_('DayBookLinks').forEach(function (l) {
+    if (l.kind !== 'salary') return;
+    let parts = [{ t: l.recordTable, id: l.recordId, a: Number(l.amount) }];
+    if (l.recordTable === 'MULTI') { try { parts = JSON.parse(l.recordId); } catch (e) { parts = []; } }
+    parts.forEach(function (pt) {
+      const p = pt.t === 'SalaryPayments' && pays[pt.id];
+      if (!p || (employeeId && p.employeeId !== employeeId)) return;
+      out.push({ employeeId: p.employeeId, salaryMonth: p.salaryMonth, date: l.date, amount: Number(pt.a) || 0, note: l.note || '' });
+    });
+  });
+  return out;
 }
 
 // The accountant's Salary Sheet, month by month: { 'yyyy-MM': { firstname: { salary, absent, advance, pay } } }
@@ -1600,6 +1621,25 @@ function cycleOf_(date) {
   if (d.getDate() < cycleDay_()) d.setDate(0); // before the 10th = the month before
   return Utilities.formatDate(d, TZ, 'yyyy-MM');
 }
+// Which salary month a payment to an employee is for:
+//  - the text names a month ("conveyance for nov", "October salary") → that month
+//  - conveyance / travel / fuel is paid in the month it is for → the month of the date
+//  - otherwise salary is paid after the month ends → the month whose cycle ended last
+const MONTH_WORDS_ = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+function paidForMonth_(date, text) {
+  const t = String(text || '').toLowerCase();
+  const m = t.match(/\b(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\b/);
+  if (m && !/\d{1,2}[-\/ ](jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)/.test(t)) {
+    const mi = MONTH_WORDS_.indexOf(m[1].slice(0, 3)) + 1;
+    let y = Number(String(date).slice(0, 4));
+    const dm = Number(String(date).slice(5, 7));
+    if (mi > dm + 1) y--; // "dec" paid in January = last year's December
+    return y + '-' + ('0' + mi).slice(-2);
+  }
+  if (/convey|convay|conve\b|petrol|fuel|travel|travai/.test(t)) return cycleOf_(date);
+  return workMonthOf_(date);
+}
+
 // A salary payment is for the month whose cycle ended last (paid on 12 Oct →
 // September; "salary advance" on 5 Nov, near the end of October's cycle → October).
 function workMonthOf_(date) {
@@ -1650,7 +1690,7 @@ function classifyLine_(line, rules) {
     if (dir === 'in') return Object.assign(base, { kind: 'ignore', why: 'Money in from an employee' });
     let k = rule.action === 'staff' ? null : rule.action;
     if (!k) k = /salary\s*adv|adv(ance)?\.?\s*salary/.test(both) ? 'salary' : /advance|adv\b|imprest/.test(both) ? 'advance' : /salary|salry|full and final|conveyance|kkbk/.test(both) ? 'salary' : rule.fallback;
-    const monthFor = function (kind) { return kind === 'advance' ? cycleOf_(line.date) : workMonthOf_(line.date); };
+    const monthFor = function (kind) { return kind === 'advance' ? cycleOf_(line.date) : paidForMonth_(line.date, both); };
     const out = Object.assign(base, { kind: k, employee: rule.target, salaryMonth: monthFor(k) });
     const num = function (x) { return Number(String(x).replace(/,/g, '')) || 0; };
     // "Saban Jha ( Salary - 500, Advance - 1000 )": one payment, two parts
@@ -1873,6 +1913,37 @@ function readSalarySheet_(ss) {
     if (Object.keys(block).length) out = block; // keep the last (latest month) block
   }
   return out;
+}
+
+// "Details of Employees" tab: blocks of  name / header row (… Mobile No.) / values.
+// Only the mobile number is taken (to recognise UPI payments like 9625446517@ybl);
+// bank, Aadhaar and PAN details are never copied.
+function readEmployeeMobiles_(ss) {
+  const sh = ss.getSheetByName('Details of Employees');
+  if (!sh || sh.getLastRow() < 3) return {};
+  const v = sh.getRange(1, 1, Math.min(sh.getLastRow(), 400), Math.min(Math.max(sh.getLastColumn(), 1), 12)).getValues();
+  const out = {};
+  for (let i = 1; i + 1 < v.length; i++) {
+    const head = v[i].map(function (x) { return String(x).trim().toLowerCase(); });
+    const mc = head.findIndex(function (h) { return /mobile|phone|contact/.test(h); });
+    if (mc < 0) continue;
+    const name = v[i - 1].map(String).filter(function (x) { return /[a-z]/i.test(x) && !/^\d/.test(x); })[0];
+    const d = String(v[i + 1][mc] || '').replace(/\D/g, '').slice(-10);
+    if (name && d.length === 10) out[firstName_(name)] = d;
+  }
+  return out;
+}
+function applyEmployeeMobiles_(user, mobiles) {
+  let n = 0;
+  if (!Object.keys(mobiles).length) return 0;
+  readTable_('Employees').forEach(function (e) {
+    const d = mobiles[firstName_(e.name)];
+    if (!d || String(e.phone || '').replace(/\D/g, '').indexOf(d) >= 0) return;
+    if (String(e.phone || '').trim()) return; // never overwrite a number typed in the dashboard
+    patchRow_('Employees', e.id, { phone: d, updatedBy: user.email, updatedAt: new Date().toISOString() });
+    n++;
+  });
+  return n;
 }
 
 function applySalarySheet_(user, info) {
@@ -2256,7 +2327,7 @@ function syncDayBookRun_(user) {
     const seen = {};
     const now = new Date().toISOString();
     const relink = function (id, c, a, h, old) {
-      const rec = { id: id, hash: h, kind: c.kind, recordTable: a.recordTable, recordId: a.recordId, amount: c.amount, date: c.date, summary: linkSummary_(c), createdBy: old ? old.createdBy : user.email, createdAt: old ? old.createdAt : now, updatedBy: user.email, updatedAt: now };
+      const rec = { id: id, hash: h, kind: c.kind, recordTable: a.recordTable, recordId: a.recordId, amount: c.amount, date: c.date, summary: linkSummary_(c), note: String(c.desc || '').slice(0, 160), createdBy: old ? old.createdBy : user.email, createdAt: old ? old.createdAt : now, updatedBy: user.email, updatedAt: now };
       if (old) runDel_('DayBookLinks', id);
       runAdd_('DayBookLinks', rec);
     };
@@ -2275,7 +2346,11 @@ function syncDayBookRun_(user) {
         const c = classifyLine_(l, rules);
         if (l.ref && links[l.ref] && !seen[l.ref]) {
           seen[l.ref] = true;
-          if (links[l.ref].hash === h && links[l.ref].summary === linkSummary_(c)) { res.unchanged++; return; }
+          if (links[l.ref].hash === h && links[l.ref].summary === linkSummary_(c)) {
+            res.unchanged++;
+            if (!links[l.ref].note && c.desc) relink(l.ref, c, links[l.ref], h, links[l.ref]); // fill in the words once
+            return;
+          }
           revertLink_(user, links[l.ref]);
           relink(l.ref, c, applyLine_(user, c, l.ref), h, links[l.ref]);
           refVals[l.row - 2][1] = h; refsChanged = true;
@@ -2297,6 +2372,7 @@ function syncDayBookRun_(user) {
       Object.keys(SALARY_INFO_).forEach(function (k) { ensureNamed_(user, 'Employees', SALARY_INFO_[k].name); });
       RUN_.emps = null;
       res.salaryUpdated = applySalarySheet_(user, SALARY_INFO_);
+      res.phonesAdded = applyEmployeeMobiles_(user, readEmployeeMobiles_(m.ss));
     } finally { lock.releaseLock(); }
     mark('salary sheet');
     if (cfg.expenseTabs !== false && !res.more && overBudget()) res.more = true;
@@ -2450,12 +2526,24 @@ function learnedRemark_(learned, text) {
 }
 
 // Bank-style text (UPI handle, NEFT name) → words the sorting rules understand.
-function bankNarration_(b) {
+// Employees and members by mobile number (last 10 digits), for UPI ids like 9625446517@ybl.
+function phoneBook_() {
+  const book = {};
+  const add = function (phone, name) { String(phone || '').split(/[,/;]| & /).forEach(function (p) { const d = p.replace(/\D/g, '').slice(-10); if (d.length === 10 && name) book[d] = name; }); };
+  readTable_('Employees').forEach(function (e) { add(e.phone, e.name); });
+  const users = readTable_('Users');
+  users.forEach(function (u) { const e = linkedEmployee_(u, null, users); add(u.phone, e ? e.name : u.name); });
+  return book;
+}
+
+function bankNarration_(b, phones) {
   const t = b.text;
   const upi = t.match(/^UPI(OUT|\s*IN)\/\d+\/([^/]+)\/([^/]*)/i);
   const nft = t.match(/^(?:NFT|RTG|RTGS|NEFT)\/[A-Z0-9]+[ /]([A-Za-z .]+?)(?:\s+[A-Z]{4}0|\/|$)/i);
   let who = '';
-  if (upi) who = (upi[2].split('@')[0] + ' ' + upi[3]).replace(/[-_.]+/g, ' ');
+  const digits = upi ? upi[2].replace(/\s+/g, '').split('@')[0].replace(/\D/g, '').slice(0, 10) : '';
+  if (upi && phones && digits.length === 10 && phones[digits]) who = phones[digits] + ' ' + upi[3];
+  else if (upi) who = (upi[2].split('@')[0] + ' ' + upi[3]).replace(/[-_.]+/g, ' ');
   else if (nft) who = nft[1];
   const mode = /^UPI/i.test(t) ? 'UPI' : /^NFT|^NEFT/i.test(t) ? 'NEFT' : /^RTG/i.test(t) ? 'RTGS' : /IMPS/i.test(t) ? 'IMPS' : /^CHRG/i.test(t) ? 'Bank charge' : 'Bank';
   return 'Being ' + (b.cr ? 'Received From ' : 'Payment to ') + mode + ' ' + (who.trim() || t);
@@ -2478,9 +2566,10 @@ function bankCheck_(lines) {
     payeeKeys_(b.text).forEach(function (k) { if (!learned[k]) { learned[k] = String(h.remarks || h.narration).slice(0, 120); learnt++; } });
   });
   if (learnt) writeSettings_({ email: 'bank-check' }, [['bankPayees', learned]]);
+  const phones = phoneBook_();
   return bank.map(function (b, i) {
     const h = hits[i];
-    const narration = bankNarration_(b);
+    const narration = bankNarration_(b, phones);
     const remark = h ? '' : b.remark || learnedRemark_(learned, b.text) || (/^CHRG/i.test(b.text) ? 'Bank charges' : '');
     const c = h ? null : classifyLine_({ date: b.date, dr: b.dr, cr: b.cr, narration: narration, remarks: remark }, rules);
     return {
@@ -2504,13 +2593,14 @@ function bankAdd_(user, lines) {
     const hits = matchBank_(bank, readDayBookLines_(m)); // never add a line twice
     const rows = [];
     const learned = settingJson_('bankPayees', {});
+    const phones = phoneBook_();
     bank.forEach(function (b, i) {
       if (hits[i] || !lines[i] || lines[i].add === false) return;
       if (b.remark) payeeKeys_(b.text).forEach(function (k) { learned[k] = b.remark; });
       if (!b.date || !(b.dr || b.cr)) return;
       const p = b.date.split('-').map(Number);
       const remark = b.remark || (/^CHRG/i.test(b.text) ? 'Bank charges' : 'From bank statement');
-      rows.push([new Date(p[0], p[1] - 1, p[2]), b.dr || '', b.cr || '', bankNarration_(b) + ' (' + b.text.slice(0, 80) + ')', remark]);
+      rows.push([new Date(p[0], p[1] - 1, p[2]), b.dr || '', b.cr || '', bankNarration_(b, phones) + ' (' + b.text.slice(0, 80) + ')', remark]);
     });
     if (!rows.length) return { added: 0 };
     const sh = m.sh;

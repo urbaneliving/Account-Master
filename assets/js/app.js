@@ -361,6 +361,16 @@
     }
     return words.join(' ') || w.costType || 'Other';
   }
+  // Every payment made to an employee for one salary month (from the Day Book).
+  function paymentsTable(id, lines, month) {
+    const list = lines.filter((x) => x.salaryMonth === month);
+    return '<h2 style="margin:8px 0 10px">Payments for ' + esc(fmtMonth(month)) + ' salary</h2><div class="card" style="margin-bottom:16px">' + dataTable(id, [
+      { k: 'date', l: 'Paid on', f: (x) => esc(fmtDate(x.date)), csv: (x) => x.date },
+      { k: 'note', l: 'Details', primary: true, v: (x) => x.note, f: (x) => esc(x.note || 'Salary') + (/convey|convay|travel|fuel|petrol/i.test(x.note) ? ' <span class="badge">Conveyance</span>' : '') },
+      { k: 'amount', l: 'Amount', r: true, total: true, v: (x) => x.amount, f: (x) => inr(x.amount) },
+    ], list, { sort: { k: 'date', dir: 'desc' }, empty: 'No payment for this month in the Day Book yet' }) + '</div>';
+  }
+
   function moneyFlowHtml(s) {
     const group = (arr, key, amt) => { const o = {}; arr.forEach((r) => { const k = key(r); o[k] = (o[k] || 0) + num(r[amt || 'amount']); }); return Object.keys(o).map((k) => [k, o[k]]).sort((a, b) => b[1] - a[1]); };
     const bar = (rowsArr, total, cls) => rowsArr.map((r) => '<div class="flow-row"><span>' + esc(r[0]) + '</span><span class="num ' + (cls || '') + '">' + inr(r[1]) + '</span><div class="flow-bar"><i style="width:' + (total ? Math.max(2, Math.round(r[1] / total * 100)) : 0) + '%"></i></div></div>').join('') || '<div class="small muted">Nothing yet</div>';
@@ -580,6 +590,7 @@
     S.apiVersion = r.apiVersion || '';
     S.salarySheet = r.salarySheet || {};
     S.tabAdvances = r.tabAdvances || {};
+    S.salaryLines = r.salaryLines || [];
     S.autoSync = !!r.autoSync;
     S.leaveDays = r.leaveDays || [];
   }
@@ -1016,7 +1027,7 @@
   }
 
   // The dashboard needs the Apps Script code from this same release.
-  const NEEDED_API = '2026-12-01.3';
+  const NEEDED_API = '2026-12-01.5';
   function backendNotice() {
     if (DEMO || !S.user || !canWrite()) return '';
     const v = S.apiVersion || 'old';
@@ -1750,6 +1761,7 @@
       { k: 'paid', l: 'Paid', r: true, v: (x) => x.paid, f: (x) => x.pay ? inr(x.paid) : statusBadge('Pending') },
     ], hist, { onRow: 'emp-month' }) + '</div></div></div>';
 
+    h += paymentsTable('emp-pays', (S.salaryLines || []).filter((x) => x.employeeId === e.id), month);
     h += '<h2 style="margin:8px 0 10px">Expenses · ' + esc(fmtMonth(month)) + '</h2>';
     h += '<div class="card" style="margin-bottom:16px">' + dataTable('emp-exp', [
       { k: 'date', l: 'Date', f: (r) => esc(fmtDate(r.date)) },
@@ -2725,6 +2737,7 @@
       { k: 'paid', l: 'Paid', r: true, v: (x) => x.paid, f: (x) => (x.pay ? inr(x.paid) : statusBadge('Pending')) },
     ], hist, { onRow: 'me-month' }) + '</div></div></div>';
 
+    h += paymentsTable('me-pays', S.me.salaryLines || [], st.month);
     h += '<h2 style="margin:8px 0 10px">My expenses · ' + esc(fmtMonth(st.month)) + '</h2><div class="card" style="margin-bottom:16px">' + dataTable('me-exp', [
       { k: 'date', l: 'Date', f: (r) => esc(fmtDate(r.date)) },
       { k: 'expenseType', l: 'Expense', primary: true, f: (r) => '<b>' + esc(r.expenseType) + '</b>' + (r.fromTo ? '<div class="cell-sub">' + esc(r.fromTo) + '</div>' : '') },
