@@ -283,7 +283,7 @@
         { k: 'km', l: 'Distance (km)', t: 'number', show: (f) => isKmType(f.get('expenseType')) },
         { k: 'rate', l: 'Rate per km (₹)', t: 'money', show: (f) => isKmType(f.get('expenseType')) },
         { k: 'amount', l: 'Amount (₹)', t: 'money', req: true, readonly: (f) => isKmType(f.get('expenseType')) },
-        { k: 'salaryMonth', l: 'Added to salary of', t: 'month', req: true, def: thisMonth, readonly: () => true, hint: 'Always the month of the date (month-wise)' },
+        { k: 'salaryMonth', l: 'Add to salary of', t: 'month', req: true, def: thisMonth, hint: 'Set from the date (10th–9th). Change it to put this in another month.' },
         { k: 'officeCategory', l: 'Bought for the office? Office category', t: 'select', list: 'officeCategories', hint: 'Choose a category if this was bought for the office (milk, stationery…). It then also shows under Office expenses.', show: (f) => !isKmType(f.get('expenseType')) },
         { k: 'notes', l: 'Notes', t: 'textarea', full: true },
         { k: 'billFile', l: 'Bill / receipt photo (optional)', t: 'file', full: true },
@@ -299,7 +299,7 @@
       },
       beforeSave(r) {
         if (!isKmType(r.expenseType)) { r.km = ''; r.rate = ''; }
-        r.salaryMonth = cycleOf(r.date);
+        if (!r.salaryMonth) r.salaryMonth = cycleOf(r.date);
       },
     },
     SalaryAdvances: {
@@ -309,11 +309,11 @@
         { k: 'employeeId', l: 'Employee', t: 'ref', ref: 'Employees', req: true },
         { k: 'amount', l: 'Amount (₹)', t: 'money', req: true },
         { k: 'mode', l: 'Payment mode', t: 'select', list: 'paymentModes', def: () => 'Cash' },
-        { k: 'salaryMonth', l: 'Deducted from salary of', t: 'month', req: true, def: thisMonth, readonly: () => true, hint: 'Always the month of the date (month-wise)' },
+        { k: 'salaryMonth', l: 'Deduct from salary of', t: 'month', req: true, def: thisMonth, hint: 'Set from the date (10th–9th). Change it to deduct it from another month.' },
         { k: 'notes', l: 'Notes', t: 'textarea', full: true },
       ],
       onChange(f, key) { monthFromDate(f, key); },
-      beforeSave(r) { r.salaryMonth = cycleOf(r.date); },
+      beforeSave(r) { if (!r.salaryMonth) r.salaryMonth = cycleOf(r.date); },
     },
     SalaryPayments: {
       title: 'Salary payment',
@@ -368,6 +368,7 @@
       { k: 'date', l: 'Paid on', f: (x) => esc(fmtDate(x.date)), csv: (x) => x.date },
       { k: 'note', l: 'Details', primary: true, v: (x) => x.note, f: (x) => esc(x.note || 'Salary') + (/convey|convay|travel|fuel|petrol/i.test(x.note) ? ' <span class="badge">Conveyance</span>' : '') },
       { k: 'amount', l: 'Amount', r: true, total: true, v: (x) => x.amount, f: (x) => inr(x.amount) },
+      { k: 'month', l: 'Counts in', v: (x) => x.salaryMonth, f: (x) => (canWrite() && x.ref ? '<input class="input" type="month" style="width:150px" value="' + esc(x.salaryMonth) + '" data-pay-month="' + esc(x.ref) + '" title="Move this payment to another salary month">' + (x.manual ? '<div class="cell-sub">set by hand · <a href="#" data-act="pay-month-auto" data-ref="' + esc(x.ref) + '">automatic</a></div>' : '') : esc(fmtMonth(x.salaryMonth))) },
     ], list, { sort: { k: 'date', dir: 'desc' }, empty: 'No payment for this month in the Day Book yet' }) + '</div>';
   }
 
@@ -380,6 +381,16 @@
       { k: 'by', l: 'From', f: (x) => esc(userName(x.by)) + '<div class="cell-sub">' + esc(fmtStamp(x.at)) + '</div>' },
       { k: 'open', l: '', f: (x) => '<a class="btn sm primary" href="' + (x.type === 'estimate' ? '#/estimates/' + encodeURIComponent(x.id) : '#/clients/' + encodeURIComponent(x.clientId)) + '">Open & decide</a>' },
     ], list, { sort: { k: 'by', dir: 'asc' } }) + '</div>';
+  }
+
+  async function movePayMonth(ref, month, el) {
+    if (el) el.disabled = true;
+    try {
+      await api('setPayMonth', { ref: ref, month: month || '' });
+      await loadAll();
+      toast(month ? 'Payment moved to ' + fmtMonth(month) + ' salary' : 'Payment back to its automatic month');
+      renderPage();
+    } catch (err) { toast(err.message, true); if (el) el.disabled = false; }
   }
 
   function moneyFlowHtml(s) {
@@ -456,7 +467,8 @@
       const want = f.get('salaryMonth');
       if (want && want < cycleOf(today()) && cycleOf(f.get('date')) !== want) { const end = cycleRange(want).to; f.set('date', end < today() ? end : today()); }
     }
-    if (f.get('date')) f.set('salaryMonth', cycleOf(f.get('date')));
+    // follows the date until the month is changed by hand (an existing entry keeps its month)
+    if (f.get('date') && !f.touched('salaryMonth') && (f.isNew || key === 'date')) f.set('salaryMonth', cycleOf(f.get('date')));
   }
 
   // When last month's salary was paid only in part (e.g. "Advance Salary Paid" =
@@ -1041,7 +1053,7 @@
   }
 
   // The dashboard needs the Apps Script code from this same release.
-  const NEEDED_API = '2026-12-01.6';
+  const NEEDED_API = '2026-12-01.7';
   function backendNotice() {
     if (DEMO || !S.user || !canWrite()) return '';
     const v = S.apiVersion || 'old';
@@ -3887,6 +3899,7 @@
       case 'guide-print': document.body.classList.add('print-guide'); window.print(); setTimeout(() => document.body.classList.remove('print-guide'), 500); break;
       case 'doc-view': e.preventDefault(); viewDoc(el.dataset.id); break;
       case 'doc-upload': uploadDocs(el.closest('[data-doc-form]')); break;
+      case 'pay-month-auto': e.preventDefault(); await movePayMonth(el.dataset.ref, ''); break;
       case 'doc-decide': {
         const note = el.dataset.d === 'Rejected' ? prompt('Why is it rejected? (the person who uploaded it gets this note)') : '';
         if (note === null) break;
@@ -4075,6 +4088,10 @@
   document.addEventListener('change', (e) => {
     if (e.target.id === 'bank-file') { bankLoadFile(e.target.files[0]); return; }
     if (e.target.matches('[data-bank-add]') && S.bank) { S.bank.lines[Number(e.target.dataset.bankAdd)].add = e.target.checked; renderPage(); }
+  });
+  document.addEventListener('change', async (e) => {
+    if (!e.target.matches('[data-pay-month]')) return;
+    await movePayMonth(e.target.dataset.payMonth, e.target.value, e.target);
   });
   document.addEventListener('input', (e) => {
     if (e.target.matches('[data-bank-remark]') && S.bank) { const l = S.bank.lines[Number(e.target.dataset.bankRemark)]; l.remark = e.target.value; l.remarkTouched = true; }

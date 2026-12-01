@@ -7,7 +7,7 @@
  * the Web App URL in assets/js/config.js.
  */
 
-const API_VERSION = '2026-12-01.6';
+const API_VERSION = '2026-12-01.7';
 const DOCS_FOLDER = 'Urbane Living - Client Documents';
 const MAX_DOC_BYTES = 10 * 1024 * 1024;
 const SPREADSHEET_ID = '1MAtOq_XKFCRWr7cMFMWYiEVXl71C9tokYj2NCeA2pkQ';
@@ -67,13 +67,13 @@ const SCHEMA = {
   },
   EmployeeExpenses: {
     editable: true, prefix: 'EX',
-    fields: 'id date:date employeeId expenseType clientId fromTo km:number rate:number amount:number salaryMonth:month officeCategory notes billFile ' + META_FIELDS,
+    fields: 'id date:date employeeId expenseType clientId fromTo km:number rate:number amount:number salaryMonth:month officeCategory notes billFile monthSet ' + META_FIELDS,
     required: ['date', 'employeeId', 'expenseType', 'amount', 'salaryMonth'],
     refs: { employeeId: 'Employees', clientId: 'Clients' },
   },
   SalaryAdvances: {
     editable: true, prefix: 'AD',
-    fields: 'id date:date employeeId amount:number mode salaryMonth:month notes ' + META_FIELDS,
+    fields: 'id date:date employeeId amount:number mode salaryMonth:month notes monthSet ' + META_FIELDS,
     required: ['date', 'employeeId', 'amount', 'salaryMonth'],
     refs: { employeeId: 'Employees' },
   },
@@ -203,6 +203,7 @@ function route_(req) {
     case 'dayBookSync': needRole_(user, WRITE_ROLES); return { result: syncDayBook_(user) };
     case 'dayBookPreview': needRole_(user, WRITE_ROLES); return { rows: previewDayBook_() };
     case 'bankCheck': needRole_(user, WRITE_ROLES); return { lines: bankCheck_(req.lines) };
+    case 'setPayMonth': return setPayMonth_(user, req.ref, req.month);
     case 'bankAdd': return bankAdd_(user, req.lines);
     case 'guidesList': return { guides: guidesList_() };
     case 'guideSave': return guideSave_(user, req.guide);
@@ -399,7 +400,14 @@ function saveRecord_(user, table, rec, newId) {
   if (!def || !def.editable) throw err_('Invalid table');
   needRole_(user, WRITE_ROLES);
   rec = sanitize_(table, rec || {});
-  if ((table === 'EmployeeExpenses' || table === 'SalaryAdvances') && /^\d{4}-\d{2}-\d{2}$/.test(String(rec.date || ''))) rec.salaryMonth = cycleOf_(rec.date); // 11th–10th salary month
+  if ((table === 'EmployeeExpenses' || table === 'SalaryAdvances') && /^\d{4}-\d{2}-\d{2}$/.test(String(rec.date || ''))) {
+    // Month = the 10th–9th salary month of the date, unless Admin / accountant chose another one.
+    const auto = cycleOf_(rec.date);
+    if (!/^\d{4}-\d{2}$/.test(String(rec.salaryMonth || ''))) rec.salaryMonth = auto;
+    rec.monthSet = rec.salaryMonth !== auto ? '1' : '';
+    const ref = (String(rec.notes || '').match(/Day Book (DB-[\w-]+)/) || [])[1];
+    if (ref) setMonthOverride_(user, ref, rec.monthSet ? rec.salaryMonth : '');
+  }
   (def.required || []).forEach(function (k) {
     if (rec[k] === '' || rec[k] === undefined || rec[k] === null) throw err_('Missing field: ' + k);
   });
@@ -1031,6 +1039,7 @@ function settingJson_(key, dflt) {
 // Each Day Book payment to an employee (salary, conveyance, part payments): one
 // row per payment, so the employee page can list them with dates and words.
 function salaryLines_(employeeId) {
+  const overrides = settingJson_('monthOverrides', {});
   const pays = {};
   readTable_('SalaryPayments').forEach(function (p) { pays[p.id] = p; });
   const out = [];
@@ -1041,7 +1050,7 @@ function salaryLines_(employeeId) {
     parts.forEach(function (pt) {
       const p = pt.t === 'SalaryPayments' && pays[pt.id];
       if (!p || (employeeId && p.employeeId !== employeeId)) return;
-      out.push({ employeeId: p.employeeId, salaryMonth: p.salaryMonth, date: l.date, amount: Number(pt.a) || 0, note: l.note || '' });
+      out.push({ ref: l.id, employeeId: p.employeeId, salaryMonth: p.salaryMonth, date: l.date, amount: Number(pt.a) || 0, note: l.note || '', manual: !!overrides[l.id] });
     });
   });
   return out;
@@ -2376,6 +2385,7 @@ function syncDayBookRun_(user) {
     SALARY_INFO_ = readSalarySheet_(m.ss);
     const links = {};
     readTable_('DayBookLinks').forEach(function (l) { links[l.id] = l; });
+    const overrides = settingJson_('monthOverrides', {});
     mark('read');
     const seen = {};
     const now = new Date().toISOString();
@@ -2396,7 +2406,7 @@ function syncDayBookRun_(user) {
         if (l.ref && !/^DB-/.test(l.ref)) return; // written by the dashboard itself
         if (!(l.ref && links[l.ref]) && overBudget()) { res.more = true; return; }
         const h = lineHash_(l);
-        const c = classifyLine_(l, rules);
+        const c = applyMonthOverride_(classifyLine_(l, rules), l.ref && overrides[l.ref]);
         if (l.ref && links[l.ref] && !seen[l.ref]) {
           seen[l.ref] = true;
           if (links[l.ref].hash === h && links[l.ref].summary === linkSummary_(c)) {
@@ -2482,7 +2492,10 @@ function fixMonths_() {
     const head = values[0].map(String);
     const dc = head.indexOf('date'), mc = head.indexOf('salaryMonth');
     if (dc < 0 || mc < 0) return;
+    const sc = head.indexOf('monthSet'), nc = head.indexOf('notes');
     const col = values.slice(1).map(function (r) {
+      // keep a month chosen by hand, and Day Book lines (the sync sets those)
+      if ((sc >= 0 && String(r[sc]) === '1') || (nc >= 0 && /\[daybook\]/.test(String(r[nc])))) return [r[mc] instanceof Date ? Utilities.formatDate(r[mc], TZ, 'yyyy-MM') : r[mc]];
       const ds = r[dc] instanceof Date ? Utilities.formatDate(r[dc], TZ, 'yyyy-MM-dd') : String(r[dc]).slice(0, 10);
       const d = /^\d{4}-\d{2}-\d{2}$/.test(ds) ? cycleOf_(ds) : '';
       const m = r[mc] instanceof Date ? Utilities.formatDate(r[mc], TZ, 'yyyy-MM') : String(r[mc]).slice(0, 7);
@@ -2492,6 +2505,27 @@ function fixMonths_() {
     if (n) sh.getRange(2, mc + 1, col.length, 1).setNumberFormat('@').setValues(col);
   });
   return n;
+}
+
+// Admin / accountant moved a Day Book payment or advance to another salary month.
+function setMonthOverride_(user, ref, month) {
+  const all = settingJson_('monthOverrides', {});
+  if (month) all[ref] = month; else delete all[ref];
+  writeSettings_(user, [['monthOverrides', all]]);
+}
+function setPayMonth_(user, ref, month) {
+  needRole_(user, WRITE_ROLES);
+  if (!/^DB-[\w-]+$/.test(String(ref || ''))) throw err_('Invalid line');
+  if (month && !/^\d{4}-\d{2}$/.test(month)) throw err_('Invalid month');
+  setMonthOverride_(user, ref, month || '');
+  audit_(user, 'update', 'Day Book', ref, month ? 'Salary month set to ' + month : 'Salary month back to automatic');
+  return { result: syncDayBook_(user) };
+}
+function applyMonthOverride_(c, month) {
+  if (!month) return c;
+  if (c.parts) c.parts.forEach(function (p) { if (p.kind === 'salary' || p.kind === 'advance') p.salaryMonth = month; });
+  if (c.kind === 'salary' || c.kind === 'advance' || c.kind === 'expense') c.salaryMonth = month;
+  return c;
 }
 
 // A sync marks itself running for up to 6 minutes (Google's limit per run).
