@@ -488,9 +488,9 @@
         const extra = round2(prev.paid - salaryPart);
         const c = extra <= Math.max(100, salaryPart * 0.02) ? unpaidExp : round2(Math.min(unpaidExp, owed));
         if (c > 0.5) { s.carryIn = c; s.carryFrom = prev.month; s.net = round2(s.net + c); s.balance = round2(s.balance + c); }
-      } else if (prev.paid > 0 && owed < -0.5) {
-        // Paid more than last month's salary (e.g. October salary paid in November in parts, a bit too much):
-        // the extra is an advance on this month's salary.
+      } else if (owed < -0.5) {
+        // Last month more was given than its salary (advances taken in November against October's salary,
+        // or payments): the extra is cut from this month's salary.
         s.overIn = round2(-owed); s.overFrom = prev.month; s.net = round2(s.net - s.overIn); s.balance = round2(s.balance - s.overIn);
       }
     }
@@ -504,6 +504,11 @@
       if (next.overIn > 0 && next.overFrom === month) { s.overOut = next.overIn; s.overTo = next.month; s.balance = round2(s.balance + next.overIn); }
     }
     return s;
+  }
+  // Paid = nothing left to pay (by payments, or the advances already cover the salary).
+  function slipStatus(s) {
+    if (s.balance <= 0.009 && (s.pay || s.advances > 0 || s.overOut || s.overIn)) return 'Paid';
+    return !s.pay ? 'Pending' : 'Partial';
   }
   function salaryFor(emp, month) {
     const mine = (t) => rows(t).filter((x) => x.employeeId === emp.id);
@@ -898,10 +903,6 @@
         if (def.beforeSave) def.beforeSave(out);
         // The dashboard is where work happens: stop a second copy of the same entry before it is saved.
         const changed = isNew || num(out.amount) !== num(rec.amount) || out.date !== rec.date;
-        if (table === 'SalaryAdvances' && out.salaryMonth && out.date > cycleRange(out.salaryMonth).to && form.dataset.lateOk !== out.date + out.salaryMonth) {
-          form.dataset.lateOk = out.date + out.salaryMonth;
-          throw new Error('Paid on ' + fmtDate(out.date) + ', after the ' + fmtMonth(out.salaryMonth) + ' salary month ended (' + fmtDate(cycleRange(out.salaryMonth).to) + '). Money given then for ' + fmtMonth(out.salaryMonth) + ' is usually its SALARY, not an advance — use “Pay salary” on the ' + fmtMonth(out.salaryMonth) + ' slip (or Bank check). Press Add again to keep it as an advance.');
-        }
         const twins = changed ? findTwins(table, out) : [];
         const sig = JSON.stringify([table, out.amount, out.date, out.employeeId || out.clientId || out.category, out.km]);
         if (twins.length && form.dataset.dupOk !== sig) {
@@ -1728,7 +1729,7 @@
         { k: 'adj', l: '± Leave / other', r: true, v: (s) => s.bonus - s.deduction, f: (s) => s.bonus - s.deduction ? inr(s.bonus - s.deduction) : '' },
         { k: 'net', l: 'Net payable', r: true, total: true, v: (s) => s.net, f: (s) => '<b>' + inr(s.net) + '</b>' },
         { k: 'paid', l: 'Paid', r: true, total: true, v: (s) => s.paid, f: (s) => s.pay ? inr(s.paid) + '<div class="cell-sub">' + esc(fmtDate(s.pay.paidDate)) + '</div>' : '' },
-        { k: 'status', l: 'Status', v: (s) => (!s.pay ? 'Pending' : s.balance > 0 ? 'Partial' : 'Paid'), f: (s) => statusBadge(!s.pay ? 'Pending' : s.balance > 0.009 ? 'Partial' : 'Paid') + (s.pay && Math.abs(s.balance) > 0.009 ? '<div class="cell-sub">' + (s.balance < 0 ? 'Extra paid ' + inr(-s.balance) : 'Bal ' + inr(s.balance)) + '</div>' : '') },
+        { k: 'status', l: 'Status', v: (s) => slipStatus(s), f: (s) => statusBadge(slipStatus(s)) + (s.pay && Math.abs(s.balance) > 0.009 ? '<div class="cell-sub">' + (s.balance < 0 ? 'Extra paid ' + inr(-s.balance) : 'Bal ' + inr(s.balance)) + '</div>' : '') },
       ], sal, {
         name: 'Salary ' + st.month,
         sort: { k: 'name', dir: 'asc' },
@@ -1857,19 +1858,19 @@
     h += '<div class="filters"><input class="input" type="month" data-filter="month" value="' + esc(month) + '" aria-label="Month">' + rangeTag(month) +
       addBtn('EmployeeExpenses', 'Add expense', { employeeId: e.id, salaryMonth: month }) + addBtn('SalaryAdvances', 'Give advance', { employeeId: e.id, salaryMonth: month }) + '</div>';
 
-    const status = !s.pay ? 'Pending' : s.balance > 0.009 ? 'Partial' : 'Paid';
+    const status = slipStatus(s);
     h += '<div class="two-col"><div class="card"><div class="card-head"><h2>Salary slip · ' + esc(fmtMonth(month)) + ' <span class="small muted">(' + esc(cycleLabel(month)) + ')</span></h2>' + statusBadge(status) + '</div><div class="card-body"><div class="breakdown">' +
       '<span>Base salary</span><span class="num">' + inr(s.base) + '</span>' +
       '<span>+ Expenses (' + s.exp.length + ')</span><span class="num pos">' + inr(s.expenses) + '</span>' +
       (s.carryIn ? '<span>+ Unpaid expenses of ' + esc(fmtMonth(s.carryFrom)) + '</span><span class="num pos">' + inr(s.carryIn) + '</span>' : '') +
       '<span>− Advances (' + s.adv.length + ')</span><span class="num neg">' + inr(s.advances) + '</span>' +
-      (s.overIn ? '<span>− Extra paid with ' + esc(fmtMonth(s.overFrom)) + ' salary</span><span class="num neg">' + inr(s.overIn) + '</span>' : '') +
+      (s.overIn ? '<span>− Taken more than ' + esc(fmtMonth(s.overFrom)) + ' salary</span><span class="num neg">' + inr(s.overIn) + '</span>' : '') +
       (s.deduction ? '<span>− ' + (s.leaveCut ? (s.absentDays ? 'Leave / absent (' + s.absentDays + ' day' + (s.absentDays === 1 ? '' : 's') + ')' : 'Part month (as per Salary Sheet)') : 'Other deduction') + '</span><span class="num neg">' + inr(s.deduction) + '</span>' : '') +
       (s.bonus ? '<span>+ Bonus / incentive</span><span class="num pos">' + inr(s.bonus) + '</span>' : '') +
       '<span class="total">Net payable</span><span class="total num">' + inr(s.net) + '</span>' +
       '<span>Paid' + (s.pay ? ' on ' + esc(fmtDate(s.pay.paidDate)) : '') + '</span><span class="num">' + inr(s.paid) + '</span>' +
       (s.carryOut ? '<span>→ Unpaid expenses moved to ' + esc(fmtMonth(s.carryTo)) + ' salary</span><span class="num">' + inr(s.carryOut) + '</span>' : '') +
-      (s.overOut ? '<span>→ Extra paid, taken from ' + esc(fmtMonth(s.overTo)) + ' salary</span><span class="num">' + inr(s.overOut) + '</span>' : '') +
+      (s.overOut ? '<span>→ Taken more than this salary — cut from ' + esc(fmtMonth(s.overTo)) + ' salary</span><span class="num">' + inr(s.overOut) + '</span>' : '') +
       (s.pay && Math.abs(s.balance) > 0.009 ? (s.balance < 0 ? '<span>Extra paid this month</span><span class="num">' + inr(-s.balance) + '</span>' : '<span>Balance</span><span class="num neg">' + inr(s.balance) + '</span>') : '') +
       '</div>' + (canWrite() ? '<div style="margin-top:16px"><button class="btn ' + (s.pay ? '' : 'primary') + '" data-act="pay" data-id="' + esc(e.id) + '" data-month="' + month + '">' + icon('pay') + (s.pay ? 'Edit payment' : 'Pay salary') + '</button>' +
         // a payment typed in the dashboard (not from the Day Book) can be removed here
@@ -1917,13 +1918,6 @@
       { k: 'amount', l: 'Amount', r: true, total: true, v: (r) => num(r.amount), f: (r) => inr(r.amount) },
     ], s.exp, { actions: (r) => rowActions('EmployeeExpenses', r), sort: { k: 'date', dir: 'desc' }, empty: 'No expenses this month' }) + '</div>';
     h += '<h2 style="margin:8px 0 10px">Advances · ' + esc(fmtMonth(month)) + '</h2>';
-    // Advances typed with a month that is not the 10th–9th month of their date (e.g. 24 Nov put in October)
-    const offMonth = rows('SalaryAdvances').filter((x) => x.employeeId === e.id && x.date && x.salaryMonth !== cycleOf(x.date) && (x.salaryMonth === month || cycleOf(x.date) === month));
-    if (offMonth.length && canWrite()) {
-      h += '<div class="notice" style="margin:0 0 12px"><b>' + offMonth.length + ' advance' + (offMonth.length > 1 ? 's are' : ' is') + ' in a different month than the date says</b> (salary month = 10th to 9th):<ul style="margin:6px 0 8px;padding-left:18px">' +
-        offMonth.map((x) => '<li>' + esc(fmtDate(x.date)) + ' · ' + inr(x.amount) + ' — now cut from <b>' + esc(fmtMonth(x.salaryMonth)) + '</b>, by date it is <b>' + esc(fmtMonth(cycleOf(x.date))) + '</b></li>').join('') +
-        '</ul><button class="btn sm primary" data-act="fix-adv-months" data-id="' + esc(e.id) + '" data-month="' + esc(month) + '">Put each in the month of its date</button> <span class="small muted">If one was meant for another month on purpose, leave it — open it and keep its month.</span></div>';
-    }
     h += '<div class="card">' + dataTable('emp-adv', [
       { k: 'date', l: 'Date', primary: true, f: (r) => esc(fmtDate(r.date)) },
       { k: 'mode', l: 'Mode', f: (r) => esc(r.mode) + (r.notes ? '<div class="cell-sub">' + esc(r.notes) + '</div>' : '') },
@@ -2982,7 +2976,7 @@
       return h + '<div class="card"><div class="empty">Your login is not linked to an employee record yet, so salary details can’t be shown.<br>Ask an Admin to link it in Settings → Members.</div></div>';
     }
     const s = mySalary(st.month);
-    const status = !s.pay ? (st.month >= thisMonth() ? 'Pending' : 'Pending') : s.balance > 0.009 ? 'Partial' : 'Paid';
+    const status = slipStatus(s);
     h += '<div class="filters"><input class="input" type="month" data-filter="month" value="' + esc(st.month) + '" aria-label="Month">' + rangeTag(st.month) + '</div>';
     h += '<div class="kpis">' + kpi('Monthly salary', inr(e.monthlySalary), esc([e.empCode, e.joiningDate && 'Joined ' + fmtDate(e.joiningDate)].filter(Boolean).join(' · '))) +
       kpi('+ Expenses · ' + fmtMonth(st.month), inr(s.expenses), plural(s.exp.length, 'entry').replace('entrys', 'entries'), 'good') +
@@ -2994,13 +2988,13 @@
       '<span>+ Expenses</span><span class="num pos">' + inr(s.expenses) + '</span>' +
       (s.carryIn ? '<span>+ Unpaid expenses of ' + esc(fmtMonth(s.carryFrom)) + '</span><span class="num pos">' + inr(s.carryIn) + '</span>' : '') +
       '<span>− Advances</span><span class="num neg">' + inr(s.advances) + '</span>' +
-      (s.overIn ? '<span>− Extra paid with ' + esc(fmtMonth(s.overFrom)) + ' salary</span><span class="num neg">' + inr(s.overIn) + '</span>' : '') +
+      (s.overIn ? '<span>− Taken more than ' + esc(fmtMonth(s.overFrom)) + ' salary</span><span class="num neg">' + inr(s.overIn) + '</span>' : '') +
       (s.deduction ? '<span>− ' + (s.leaveCut ? (s.absentDays ? 'Leave / absent (' + s.absentDays + ' day' + (s.absentDays === 1 ? '' : 's') + ')' : 'Part month (as per Salary Sheet)') : 'Other deduction') + '</span><span class="num neg">' + inr(s.deduction) + '</span>' : '') +
       (s.bonus ? '<span>+ Bonus / other</span><span class="num pos">' + inr(s.bonus) + '</span>' : '') +
       '<span class="total">Net payable</span><span class="total num">' + inr(s.net) + '</span>' +
       '<span>Paid' + (s.pay ? ' on ' + esc(fmtDate(s.pay.paidDate)) + (s.pay.mode ? ' · ' + esc(s.pay.mode) : '') : '') + '</span><span class="num">' + inr(s.paid) + '</span>' +
       (s.carryOut ? '<span>→ Unpaid expenses moved to ' + esc(fmtMonth(s.carryTo)) + ' salary</span><span class="num">' + inr(s.carryOut) + '</span>' : '') +
-      (s.overOut ? '<span>→ Extra paid, taken from ' + esc(fmtMonth(s.overTo)) + ' salary</span><span class="num">' + inr(s.overOut) + '</span>' : '') +
+      (s.overOut ? '<span>→ Taken more than this salary — cut from ' + esc(fmtMonth(s.overTo)) + ' salary</span><span class="num">' + inr(s.overOut) + '</span>' : '') +
       '</div>' + (e.bankDetails ? '<p class="small muted" style="margin-bottom:0">Paid to: ' + esc(e.bankDetails) + '</p>' : '') + '</div></div>';
     const hist = [];
     for (let i = 0; i < 12; i++) {
@@ -4127,17 +4121,6 @@
       case 'doc-view': e.preventDefault(); viewDoc(el.dataset.id); break;
       case 'doc-upload': uploadDocs(el.closest('[data-doc-form]')); break;
       case 'pay-month-auto': e.preventDefault(); await movePayMonth(el.dataset.ref, ''); break;
-      case 'fix-adv-months': {
-        const m = el.dataset.month;
-        const list = rows('SalaryAdvances').filter((x) => x.employeeId === el.dataset.id && x.date && x.salaryMonth !== cycleOf(x.date) && (x.salaryMonth === m || cycleOf(x.date) === m));
-        if (!confirm('Move ' + list.length + ' advance(s) to the salary month of their date?')) break;
-        el.disabled = true;
-        try {
-          for (const x of list) await saveRecord('SalaryAdvances', Object.assign({}, x, { salaryMonth: cycleOf(x.date) }));
-          toast(list.length + ' advance(s) moved'); renderPage();
-        } catch (err) { toast(err.message, true); el.disabled = false; }
-        break;
-      }
       case 'doc-decide': {
         const note = el.dataset.d === 'Rejected' ? prompt('Why is it rejected? (the person who uploaded it gets this note)') : '';
         if (note === null) break;
