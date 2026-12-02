@@ -1088,7 +1088,7 @@
   }
 
   // The dashboard needs the Apps Script code from this same release.
-  const NEEDED_API = '2026-12-02.6';
+  const NEEDED_API = '2026-12-02.7';
   function backendNotice() {
     if (DEMO || !S.user || !canWrite()) return '';
     const v = S.apiVersion || 'old';
@@ -1667,6 +1667,12 @@
         ], miss, { name: 'Bank lines not in the Day Book', sort: { k: 'date', dir: 'asc' }, pageSize: 50 }) + '</div>';
       h += '<datalist id="bank-targets">' + rows('Clients').map((c) => '<option value="' + esc(c.name) + '">').join('') + rows('Employees').map((e) => '<option value="' + esc(e.name + ' Salary') + '"><option value="' + esc(e.name + ' Advance') + '">').join('') + list('officeCategories').map((c) => '<option value="' + esc(c) + '">').join('') + '</datalist>';
     } else h += '<div class="notice" style="margin-bottom:16px">✓ Every bank line is in the Day Book.</div>';
+    const wrong = found.filter((l) => l.found && l.found.mismatch);
+    if (wrong.length) {
+      h += '<div class="card" style="margin-bottom:16px;border-color:var(--bad)"><div class="card-head"><h2>⚠ In the Day Book, but to someone else? (' + wrong.length + ')</h2></div><div class="card-body">' +
+        '<p class="small muted" style="margin-top:0">Same date and amount, but the Day Book names a different person than the bank. Correct the Day Book row (Sheet data → Day Book, edit the row) — the dashboard then counts it right.</p><ul style="margin:0;padding-left:18px">' +
+        wrong.map((l) => '<li style="margin-bottom:6px"><b>' + esc(fmtDate(l.date)) + ' · ' + inr(l.dr || l.cr) + '</b> — ' + esc(l.found.mismatch) + '<div class="cell-sub">Day Book row ' + esc(l.found.row) + ': ' + esc([l.found.narration, l.found.remarks].filter(Boolean).join(' | ')) + ' · Bank: ' + esc(l.text) + '</div></li>').join('') + '</ul></div></div>';
+    }
     if (found.length) {
       h += '<details class="card"><summary class="card-head" style="cursor:pointer"><h2>Already in the Day Book (' + found.length + ')</h2></summary>' + dataTable('bank-found', [
         { k: 'date', l: 'Bank date', f: (l) => esc(fmtDate(l.date)), csv: (l) => l.date },

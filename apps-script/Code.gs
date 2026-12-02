@@ -7,7 +7,7 @@
  * the Web App URL in assets/js/config.js.
  */
 
-const API_VERSION = '2026-12-02.6';
+const API_VERSION = '2026-12-02.7';
 const DOCS_FOLDER = 'Urbane Living - Client Documents';
 const MAX_DOC_BYTES = 10 * 1024 * 1024;
 const SPREADSHEET_ID = '1MAtOq_XKFCRWr7cMFMWYiEVXl71C9tokYj2NCeA2pkQ';
@@ -2802,6 +2802,34 @@ function bankNarration_(b, phones) {
   return 'Being ' + (b.cr ? 'Received From ' : 'Payment to ') + mode + ' ' + (who.trim() || t);
 }
 
+// The Day Book line names an employee, but the bank paid someone else (another UPI number / NEFT name).
+function payeeMismatch_(b, h, phones) {
+  const text = (String(h.narration || '') + ' ' + String(h.remarks || '')).toLowerCase();
+  const emps = readTable_('Employees').filter(function (e) {
+    const f = String(e.name || '').trim().split(/\s+/)[0].toLowerCase();
+    return f.length >= 3 && new RegExp('\\b' + f + '\\b').test(text);
+  });
+  if (emps.length !== 1) return '';
+  const e = emps[0];
+  const first = String(e.name).trim().split(/\s+/)[0].toLowerCase();
+  const upi = String(b.text).match(/^UPI(?:OUT|\s*IN)\/\d+\/([^/]+)\/([^/]*)/i);
+  if (upi) {
+    if (String(upi[2] || '').toLowerCase().indexOf(first.slice(0, 4)) >= 0) return ''; // paid to a shop "for Saban" — the note names him
+    const digits = upi[1].replace(/\s+/g, '').split('@')[0].replace(/\D/g, '').slice(0, 10);
+    const mine = String(e.phone || '').replace(/\D/g, '').slice(-10);
+    if (digits.length === 10) {
+      if (phones[digits] && phones[digits].toLowerCase().indexOf(first) < 0) return 'Day Book says ' + e.name + ', but the bank paid ' + phones[digits] + ' (' + digits + ')';
+      if (!phones[digits] && mine.length === 10 && mine !== digits) return 'Day Book says ' + e.name + ', but the bank paid UPI ' + upi[1] + (upi[2] ? ' (“' + upi[2].trim() + '”)' : '') + ' — not ' + e.name + '’s number';
+    } else if (upi[1].toLowerCase().indexOf(first) < 0 && mine.length === 10 && upi[1].replace(/\D/g, '').indexOf(mine) < 0 && /^[a-z]/i.test(upi[1])) {
+      return 'Day Book says ' + e.name + ', but the bank paid UPI ' + upi[1] + (upi[2] ? ' (“' + upi[2].trim() + '”)' : '');
+    }
+    return '';
+  }
+  const nft = String(b.text).match(/^(?:NFT|RTG|RTGS|NEFT)\/[A-Z0-9]+[ /]([A-Za-z .]+?)(?:\s+[A-Z]{4}0|\/|$)/i);
+  if (nft && nft[1].trim().length > 3 && nft[1].toLowerCase().indexOf(first) < 0) return 'Day Book says ' + e.name + ', but the bank paid ' + nft[1].trim();
+  return '';
+}
+
 function bankCheck_(lines) {
   const bank = bankLines_(lines);
   if (!bank.some(function (b) { return b.date && (b.dr || b.cr); })) throw err_('No bank lines found in the file');
@@ -2813,13 +2841,18 @@ function bankCheck_(lines) {
   // learn who each UPI id / NEFT name is from the lines the Day Book already has
   const learned = settingJson_('bankPayees', {});
   let learnt = 0;
+  const phones = phoneBook_();
+  const mismatch = bank.map(function (b, i) { return hits[i] ? payeeMismatch_(b, hits[i], phones) : ''; });
   bank.forEach(function (b, i) {
     const h = hits[i];
-    if (!h || !(h.remarks || h.narration)) return;
+    if (h && mismatch[i]) { // forget what was learned from that wrong line
+      const said = String(h.remarks || h.narration).slice(0, 120);
+      payeeKeys_(b.text).forEach(function (k) { if (learned[k] === said) { delete learned[k]; learnt++; } });
+    }
+    if (!h || !(h.remarks || h.narration) || mismatch[i]) return; // never learn from a line that names the wrong person
     payeeKeys_(b.text).forEach(function (k) { if (!learned[k]) { learned[k] = String(h.remarks || h.narration).slice(0, 120); learnt++; } });
   });
   if (learnt) writeSettings_({ email: 'bank-check' }, [['bankPayees', learned]]);
-  const phones = phoneBook_();
   return bank.map(function (b, i) {
     const h = hits[i];
     const narration = bankNarration_(b, phones);
@@ -2827,7 +2860,7 @@ function bankCheck_(lines) {
     const c = h ? null : classifyLine_({ date: b.date, dr: b.dr, cr: b.cr, narration: narration, remarks: remark }, rules);
     return {
       date: b.date, dr: b.dr, cr: b.cr, text: b.text, narration: narration, remark: remark,
-      found: h ? { row: h.row, date: h.date, narration: h.narration, remarks: h.remarks } : null,
+      found: h ? { row: h.row, date: h.date, narration: h.narration, remarks: h.remarks, mismatch: mismatch[i] } : null,
       goesTo: c ? { kind: c.kind, target: c.client || c.employee || c.category || c.why || '' } : null,
     };
   });
