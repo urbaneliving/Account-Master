@@ -7,7 +7,7 @@
  * the Web App URL in assets/js/config.js.
  */
 
-const API_VERSION = '2026-12-02.1';
+const API_VERSION = '2026-12-02.2';
 const DOCS_FOLDER = 'Urbane Living - Client Documents';
 const MAX_DOC_BYTES = 10 * 1024 * 1024;
 const SPREADSHEET_ID = '1MAtOq_XKFCRWr7cMFMWYiEVXl71C9tokYj2NCeA2pkQ';
@@ -876,10 +876,19 @@ function sheetTabs_(name, isAdmin) {
   if (!name || tabs.indexOf(name) < 0) name = tabs[0] || '';
   if (!name) return { tabs: tabs, name: '', rows: [] };
   const sh = ss.getSheetByName(name);
-  const lastRow = Math.min(sh.getLastRow(), 5000);
+  const total = sh.getLastRow();
   const lastCol = Math.min(sh.getLastColumn(), 60);
-  const rows = lastRow && lastCol ? sh.getRange(1, 1, lastRow, lastCol).getDisplayValues() : [];
-  return { tabs: tabs, name: name, rows: rows };
+  if (!total || !lastCol) return { tabs: tabs, name: name, rows: [], totalRows: 0 };
+  const MAX = 5000, HEAD = 20;
+  if (total <= MAX) return { tabs: tabs, name: name, rows: sh.getRange(1, 1, total, lastCol).getDisplayValues(), totalRows: total };
+  // A long tab: the header part + the LATEST rows (new entries are at the bottom of the sheet).
+  const head = sh.getRange(1, 1, HEAD, lastCol).getDisplayValues();
+  const from = total - (MAX - HEAD) + 1;
+  const tail = sh.getRange(from, 1, total - from + 1, lastCol).getDisplayValues();
+  const rowNums = [];
+  for (let i = 1; i <= HEAD; i++) rowNums.push(i);
+  for (let i = from; i <= total; i++) rowNums.push(i);
+  return { tabs: tabs, name: name, rows: head.concat(tail), rowNums: rowNums, totalRows: total };
 }
 
 function editableTab_(name, user) {
@@ -2146,7 +2155,16 @@ function fixSwapped_(date, near, far, close) {
 
 function cellDate_(v, near) {
   if (v instanceof Date) return isNaN(v) ? '' : fixSwapped_(Utilities.formatDate(v, TZ, 'yyyy-MM-dd'), near, 40, 30);
-  const m = String(v || '').trim().match(/^(\d{1,2})[-\/.](\d{1,2})[-\/.](\d{2,4})$/);
+  const txt = String(v || '').trim();
+  // "5 Nov 2026", "05-Nov-26", "5th Nov" (year from the dates around it)
+  const w = txt.match(/^(\d{1,2})(?:st|nd|rd|th)?[\s\-\/.]*(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*[\s\-\/.,']*(\d{2,4})?$/i);
+  if (w) {
+    const mo = 'janfebmaraprmayjunjulaugsepoctnovdec'.indexOf(w[2].toLowerCase()) / 3 + 1;
+    const yr = w[3] ? (w[3].length === 2 ? '20' + w[3] : w[3]) : String(near || Utilities.formatDate(new Date(), TZ, 'yyyy')).slice(0, 4);
+    if (Number(w[1]) < 1 || Number(w[1]) > 31) return '';
+    return yr + '-' + ('0' + mo).slice(-2) + '-' + ('0' + w[1]).slice(-2);
+  }
+  const m = txt.match(/^(\d{1,2})[-\/.](\d{1,2})[-\/.](\d{2,4})$/);
   if (!m) return '';
   const y = m[3].length === 2 ? '20' + m[3] : m[3];
   if (Number(m[2]) > 12 || Number(m[1]) > 31) return '';
@@ -2154,7 +2172,7 @@ function cellDate_(v, near) {
 }
 function cellNum_(v) {
   if (v === '' || v === null || v === undefined || v instanceof Date) return null;
-  const n = Number(String(v).replace(/[₹,\s]/g, ''));
+  const n = Number(String(v).replace(/^\s*(rs\.?|inr)\s*/i, '').replace(/\/-\s*$/, '').replace(/[₹,\s]/g, ''));
   return isNaN(n) ? null : n;
 }
 function isText_(v) { return typeof v === 'string' && v.trim() !== '' && cellNum_(v) === null && !cellDate_(v); }
@@ -2193,13 +2211,18 @@ function parseExpenseTab_(tab, defaultRate) {
   const anchor = sure.length ? sure[Math.floor(sure.length / 2)] : '';
   const seenAt = {};
   const tableAt = {};
+  const lastDate = {};
   const tabAdv = [];
   lines.advances = tabAdv;
   v.forEach(function (row, ri) {
-    row.forEach(function (x, ci) { if (String(x).trim().toLowerCase() === 'date') tableAt[ci] = ri; });
+    row.forEach(function (x, ci) { if (String(x).trim().toLowerCase() === 'date') { tableAt[ci] = ri; delete lastDate[ci]; } });
     for (let c = 0; c < row.length; c++) {
-      const date = cellDate_(row[c], anchor);
+      let date = cellDate_(row[c], anchor);
+      // a second line of the same day is often written without the date again
+      if (!date && String(row[c]).trim() === '' && tableAt[c] !== undefined && tableAt[c] < ri && lastDate[c] &&
+        isText_(row[c + 1]) && !/total|balance|^paid$/i.test(String(row[c + 1])) && (cellNum_(row[c + 2]) > 0 || cellNum_(row[c + 3]) > 0)) date = lastDate[c];
       if (!date) continue;
+      lastDate[c] = date;
       const startCol = c;
       const a = row[c + 1], b = row[c + 2], d = row[c + 3], e = row[c + 4];
       let line = null;

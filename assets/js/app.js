@@ -481,7 +481,12 @@
       const prev = withCarry(emp, addMonths(month, -1), src, depth - 1);
       const owed = round2(prev.balance - (prev.carryOut || 0));
       if (prev.paid > 0 && owed > 0.5) {
-        const c = round2(Math.min(prev.expenses + prev.carryIn, owed));
+        // Paid "salary only": the payment covers the salary (a few rupees more or less is
+        // rounding, not expenses paid) → ALL of last month's expenses move on, as in the sheet.
+        const unpaidExp = round2(prev.expenses + prev.carryIn);
+        const salaryPart = round2(prev.net - unpaidExp);
+        const extra = round2(prev.paid - salaryPart);
+        const c = extra <= Math.max(100, salaryPart * 0.02) ? unpaidExp : round2(Math.min(unpaidExp, owed));
         if (c > 0.5) { s.carryIn = c; s.carryFrom = prev.month; s.net = round2(s.net + c); s.balance = round2(s.balance + c); }
       }
     }
@@ -550,6 +555,7 @@
   };
   async function api(action, payload) {
     const body = Object.assign({}, payload || {}, { action: action, token: S.token });
+    if (!/^(bootstrap|sheetTabs|login|ping|me|attendanceToday)$/.test(action)) S.sheetStale = true;
     let res;
     if (DEMO) {
       res = Demo.call(body);
@@ -673,7 +679,8 @@
     if (actions) h += '<th class="actions"></th>';
     h += '</tr></thead><tbody>';
     shown.forEach((r) => {
-      const click = opts.onRow ? ' class="clickable" data-act="' + opts.onRow + '" data-id="' + esc(r.id) + '"' : '';
+      const rc = [opts.onRow ? 'clickable' : '', opts.rowClass ? opts.rowClass(r) : ''].join(' ').trim();
+      const click = (rc ? ' class="' + rc + '"' : '') + (opts.onRow ? ' data-act="' + opts.onRow + '" data-id="' + esc(r.id) + '"' : '');
       h += '<tr' + click + '>';
       cols.forEach((c) => {
         const cls = [c.r ? 'r num' : '', c.primary ? 'primary-cell' : ''].join(' ').trim();
@@ -1053,7 +1060,7 @@
   }
 
   // The dashboard needs the Apps Script code from this same release.
-  const NEEDED_API = '2026-12-02.1';
+  const NEEDED_API = '2026-12-02.2';
   function backendNotice() {
     if (DEMO || !S.user || !canWrite()) return '';
     const v = S.apiVersion || 'old';
@@ -1653,7 +1660,7 @@
         { k: 'adj', l: '± Leave / other', r: true, v: (s) => s.bonus - s.deduction, f: (s) => s.bonus - s.deduction ? inr(s.bonus - s.deduction) : '' },
         { k: 'net', l: 'Net payable', r: true, total: true, v: (s) => s.net, f: (s) => '<b>' + inr(s.net) + '</b>' },
         { k: 'paid', l: 'Paid', r: true, total: true, v: (s) => s.paid, f: (s) => s.pay ? inr(s.paid) + '<div class="cell-sub">' + esc(fmtDate(s.pay.paidDate)) + '</div>' : '' },
-        { k: 'status', l: 'Status', v: (s) => (!s.pay ? 'Pending' : s.balance > 0 ? 'Partial' : 'Paid'), f: (s) => statusBadge(!s.pay ? 'Pending' : s.balance > 0.009 ? 'Partial' : 'Paid') + (s.pay && Math.abs(s.balance) > 0.009 ? '<div class="cell-sub">Bal ' + inr(s.balance) + '</div>' : '') },
+        { k: 'status', l: 'Status', v: (s) => (!s.pay ? 'Pending' : s.balance > 0 ? 'Partial' : 'Paid'), f: (s) => statusBadge(!s.pay ? 'Pending' : s.balance > 0.009 ? 'Partial' : 'Paid') + (s.pay && Math.abs(s.balance) > 0.009 ? '<div class="cell-sub">' + (s.balance < 0 ? 'Extra paid ' + inr(-s.balance) : 'Bal ' + inr(s.balance)) + '</div>' : '') },
       ], sal, {
         name: 'Salary ' + st.month,
         sort: { k: 'name', dir: 'asc' },
@@ -1793,7 +1800,7 @@
       '<span class="total">Net payable</span><span class="total num">' + inr(s.net) + '</span>' +
       '<span>Paid' + (s.pay ? ' on ' + esc(fmtDate(s.pay.paidDate)) : '') + '</span><span class="num">' + inr(s.paid) + '</span>' +
       (s.carryOut ? '<span>→ Unpaid expenses moved to ' + esc(fmtMonth(s.carryTo)) + ' salary</span><span class="num">' + inr(s.carryOut) + '</span>' : '') +
-      (s.pay && Math.abs(s.balance) > 0.009 ? '<span>Balance</span><span class="num neg">' + inr(s.balance) + '</span>' : '') +
+      (s.pay && Math.abs(s.balance) > 0.009 ? (s.balance < 0 ? '<span>Extra paid this month</span><span class="num">' + inr(-s.balance) + '</span>' : '<span>Balance</span><span class="num neg">' + inr(s.balance) + '</span>') : '') +
       '</div>' + (canWrite() ? '<div style="margin-top:16px"><button class="btn ' + (s.pay ? '' : 'primary') + '" data-act="pay" data-id="' + esc(e.id) + '" data-month="' + month + '">' + icon('pay') + (s.pay ? 'Edit payment' : 'Pay salary') + '</button></div>' : '') +
       '</div></div>';
 
@@ -1869,7 +1876,7 @@
   const filledCell = (v) => String(v === undefined || v === null ? '' : v).trim() !== '';
 
   // Turn raw tab values into header + records, remembering real sheet row numbers.
-  function parseTab(rows) {
+  function parseTab(rows, rowNums) {
     const width = rows.reduce((m, r) => Math.max(m, r.length), 0);
     const nonEmpty = (r) => r.some(filledCell);
     const usedCols = [];
@@ -1879,24 +1886,72 @@
     const header = rows[hi];
     const label = (j) => String(header[j] || '').trim() || 'Column ' + colLetter(j);
     const records = [];
-    for (let i = hi + 1; i < rows.length; i++) if (nonEmpty(rows[i])) records.push({ id: String(i + 1), rowNum: i + 1, raw: rows[i] });
+    for (let i = hi + 1; i < rows.length; i++) {
+      const rn = rowNums && rowNums[i] ? rowNums[i] : i + 1;
+      if (nonEmpty(rows[i])) records.push({ id: String(rn), rowNum: rn, raw: rows[i], sig: rows[i].join('\u0001') });
+    }
     return {
       width: width, usedCols: usedCols, headerRow: hi + 1, header: header, label: label, records: records,
       title: rows.slice(0, hi).filter(nonEmpty).map((r) => r.filter(filledCell).join(' ')).join(' · '),
     };
   }
 
-  function loadSheetTab(name, after) {
-    S.sheet = Object.assign(S.sheet || {}, { loading: true, error: '' });
-    renderPage();
+  function loadSheetTab(name, after, quiet) {
+    if (S.sheetBusy && quiet) return Promise.resolve();
+    S.sheetBusy = true;
+    const same = S.sheet && S.sheet.name === name && S.sheet.rows;
+    if (!quiet || !same) { S.sheet = Object.assign(S.sheet || {}, { loading: true, error: '' }); renderPage(); }
+    else S.sheet.refreshing = true;
+    S.sheetStale = false;
+    const typing = () => document.activeElement && document.activeElement.matches && document.activeElement.matches('#page input:not([type=search]), #page textarea');
     return api('sheetTabs', { name: name || '' }).then((r) => {
-      S.sheet = { tabs: r.tabs, name: r.name, rows: r.rows, loading: false, error: '' };
+      // rows not seen before on this tab (first visit: nothing is "new")
+      S.sheetSeen = S.sheetSeen || {};
+      const seen = S.sheetSeen[r.name];
+      const t = parseTab(r.rows, r.rowNums);
+      const fresh = {};
+      if (seen) t.records.forEach((x) => { if (!seen.has(x.sig)) fresh[x.sig] = Date.now(); });
+      const keep = S.sheet && S.sheet.name === r.name ? (S.sheet.fresh || {}) : {};
+      Object.keys(keep).forEach((k) => { if (Date.now() - keep[k] < 10 * 60000) fresh[k] = fresh[k] || keep[k]; });
+      S.sheetSeen[r.name] = new Set(t.records.map((x) => x.sig));
+      S.sheet = { tabs: r.tabs, name: r.name, rows: r.rows, rowNums: r.rowNums || null, total: r.totalRows || 0, loading: false, refreshing: false, error: '', at: Date.now(), fresh: fresh };
+      S.sheetBusy = false;
+      const nNew = Object.keys(fresh).filter((k) => !keep[k]).length;
+      if (quiet && nNew) toast(nNew + ' new row' + (nNew > 1 ? 's' : '') + ' in ' + r.name);
       if (after) after();
-      renderPage();
+      if (route().page === 'sheet' && !(quiet && typing())) renderPage();
     }).catch((e) => {
-      S.sheet = Object.assign(S.sheet || {}, { loading: false, error: e.message });
-      renderPage();
+      S.sheetBusy = false;
+      S.sheet = Object.assign(S.sheet || {}, { loading: false, refreshing: false, error: quiet && same ? '' : e.message });
+      if (route().page === 'sheet' && !quiet) renderPage();
     });
+  }
+
+  // "12/10/2026", "2026-10-12", "12-Oct-2026", "Oct 12, 2026" → yyyy-mm-dd ('' if not a date). dmy: day first.
+  const MON3 = 'janfebmaraprmayjunjulaugsepoctnovdec';
+  function sheetDate(v, dmy) {
+    const t = String(v || '').trim();
+    let m = t.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+    if (m) return m[1] + '-' + ('0' + m[2]).slice(-2) + '-' + ('0' + m[3]).slice(-2);
+    m = t.match(/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{2,4})$/);
+    if (m) {
+      let d = Number(m[1]), mo = Number(m[2]);
+      if (!dmy || mo > 12) { if (d <= 12 && !(dmy && mo > 12)) { const x = d; d = mo; mo = x; } }
+      if (mo > 12 || d > 31 || mo < 1 || d < 1) return '';
+      const y = m[3].length === 2 ? '20' + m[3] : m[3];
+      return y + '-' + ('0' + mo).slice(-2) + '-' + ('0' + d).slice(-2);
+    }
+    m = t.match(/^(\d{1,2})(?:st|nd|rd|th)?[\s.\/-]*([a-z]{3})[a-z]*[\s.\/,'-]*(\d{2,4})$/i) || null;
+    if (m && MON3.indexOf(m[2].toLowerCase()) % 3 === 0) return (m[3].length === 2 ? '20' + m[3] : m[3]) + '-' + ('0' + (MON3.indexOf(m[2].toLowerCase()) / 3 + 1)).slice(-2) + '-' + ('0' + m[1]).slice(-2);
+    m = t.match(/^([a-z]{3})[a-z]*\.?\s+(\d{1,2}),?\s+(\d{4})$/i);
+    if (m && MON3.indexOf(m[1].toLowerCase()) % 3 === 0) return m[3] + '-' + ('0' + (MON3.indexOf(m[1].toLowerCase()) / 3 + 1)).slice(-2) + '-' + ('0' + m[2]).slice(-2);
+    return '';
+  }
+  // Day first unless a value shows otherwise (second number above 12).
+  function dayFirst(vals) {
+    let dm = 0, md = 0;
+    vals.forEach((v) => { const m = String(v).trim().match(/^(\d{1,2})[\/.-](\d{1,2})[\/.-]\d{2,4}$/); if (m) { if (Number(m[1]) > 12) dm++; if (Number(m[2]) > 12) md++; } });
+    return md > dm ? false : true;
   }
 
   const isLinkedTab = (name) => S.settings && S.settings.employeeSource && S.settings.employeeSource.tab === name;
@@ -1907,6 +1962,7 @@
     const isHidden = sh && hiddenTabs.includes(sh.name);
     let h = pageHead('Sheet data', 'All other tabs of the Google Sheet — view, add, edit and delete rows',
       (isAdmin() && sh && sh.name ? '<button class="btn" data-act="sheet-hide">' + (isHidden ? 'Show to everyone' : 'Hide from non-admins') + '</button>' : '') +
+      (sh && sh.at ? '<span class="muted small" style="align-self:center">' + (sh.refreshing ? 'Updating…' : 'Live · updated ' + new Date(sh.at).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })) + '</span>' : '') +
       '<button class="btn" data-act="sheet-reload">' + icon('refresh') + 'Refresh</button>');
     if (!sh || (sh.loading && !sh.tabs)) {
       return h + '<div class="loading" style="min-height:200px"><div class="spinner"></div><div>Reading the sheet…</div></div>';
@@ -1925,7 +1981,7 @@
     if (sh.loading) return h + '<div class="loading" style="min-height:200px"><div class="spinner"></div></div>';
     if (sh.error) h += '<div class="form-error" style="margin-bottom:12px">' + esc(sh.error) + '</div>';
 
-    const t = parseTab(sh.rows);
+    const t = parseTab(sh.rows, sh.rowNums);
     if (isHidden) h += '<div class="notice" style="margin:0 0 12px">🔒 Hidden: only Admins can see this tab.</div>';
     if (isLinkedTab(sh.name)) {
       h += '<div class="notice" style="margin:0 0 12px">This tab is linked to <a href="#/salary"><b>Employees &amp; salary</b></a>. Rows you add or edit here are synced to the employee list automatically.</div>';
@@ -1933,48 +1989,99 @@
     if (!t.usedCols.length) {
       return h + '<div class="card"><div class="empty">This tab is empty.' + (canWrite() ? ' Add columns to create the header row.<div style="margin-top:12px"><button class="btn primary" data-act="sheet-addcol">' + icon('plus') + 'Add column</button></div>' : '') + '</div></div>';
     }
-    const cols = t.usedCols.map((j, n) => {
-      const k = 'c' + j;
+    // The first column that holds dates (by name or by its values) orders the rows: newest first.
+    let dateJ = -1, dmy = true;
+    // the dashboard's own check column (a hash) means nothing to people
+    const shownCols = t.usedCols.filter((j) => !/^app sync$/i.test(t.label(j)));
+    const colInfo = shownCols.map((j) => {
       const vals = t.records.map((r) => r.raw[j]).filter(filledCell);
-      const numeric = vals.length > 0 && vals.filter((v) => cellNum(v) !== null).length / vals.length >= 0.8;
+      const d1 = dayFirst(vals);
+      const dates = vals.filter((v) => sheetDate(v, d1)).length;
+      const isDate = vals.length > 0 && (dates / vals.length >= 0.6 || (/date|dated|\bon\b/i.test(t.label(j)) && dates / vals.length >= 0.3));
+      if (isDate && dateJ < 0) { dateJ = j; dmy = d1; }
+      return { j: j, vals: vals, isDate: isDate, dmy: d1 };
+    });
+    const st = ui('sheet');
+    if (st.tabFor !== sh.name) { st.tabFor = sh.name; st.col = ''; st.onlyNew = ''; if (!st.period) st.period = 'all'; }
+    const iso = (r) => (dateJ >= 0 ? sheetDate(r.raw[dateJ], dmy) : '');
+    const cols = [{ k: 'row', l: '#', r: true, v: (r) => r.rowNum, f: (r) => '<span class="muted small">' + r.rowNum + '</span>' + (sh.fresh && sh.fresh[r.sig] ? ' <span class="badge good">New</span>' : ''), csv: (r) => r.rowNum, plain: true }].concat(colInfo.map((c, n) => {
+      const j = c.j;
+      const k = 'c' + j;
+      const vals = c.vals;
+      const numeric = !c.isDate && vals.length > 0 && vals.filter((v) => cellNum(v) !== null).length / vals.length >= 0.8;
       const lbl = t.label(j);
       const isPhone = /phone|mobile|contact|number/i.test(lbl);
       const money = numeric && !isPhone && !/id|code|no\.?$|qty|quantity|km/i.test(lbl);
       return {
         k: k, l: lbl, r: numeric && !isPhone, primary: n === 0,
-        v: (r) => (numeric && !isPhone ? (cellNum(r.raw[j]) || 0) : String(r.raw[j] || '')),
+        // dates sort as dates (newest first works across months), row number breaks ties
+        v: (r) => (c.isDate ? (sheetDate(r.raw[j], c.dmy) || '0000') + '|' + String(r.rowNum).padStart(6, '0') : numeric && !isPhone ? (cellNum(r.raw[j]) || 0) : String(r.raw[j] || '')),
         f: (r) => esc(r.raw[j]),
         total: money && vals.length > 1,
         csv: (r) => r.raw[j],
       };
-    });
-    const list_ = t.records.filter((r) => matchQ('sheet', ...t.usedCols.map((j) => r.raw[j])));
+    }));
+    const q = (st.q || '').trim().toLowerCase();
+    const range = dateJ >= 0 && st.period !== 'all' ? periodRange(st) : null;
+    const list_ = t.records.filter((r) => {
+      if (st.onlyNew && !(sh.fresh && sh.fresh[r.sig])) return false;
+      if (range) { const d = iso(r); if (!d || (range.from && d < range.from) || (range.to && d > range.to)) return false; }
+      if (!q) return true;
+      const inCols = st.col !== '' && st.col !== undefined ? [Number(st.col)] : t.usedCols;
+      return inCols.map((j) => r.raw[j]).join(' ').toLowerCase().includes(q);
+    }).sort((a, b) => b.rowNum - a.rowNum); // latest row first
+    const nFresh = Object.keys(sh.fresh || {}).length;
+    const last = t.records.length ? t.records.reduce((m, r) => (r.rowNum > m.rowNum ? r : m), t.records[0]) : null;
+    const newestDate = dateJ >= 0 ? t.records.map(iso).filter(Boolean).sort().pop() : '';
     h += (t.title ? '<p class="muted" style="margin-top:0">' + esc(t.title) + '</p>' : '');
-    h += '<div class="filters">' + searchFilter('sheet', 'Search in ' + sh.name + '…') + '<span class="muted small">' + list_.length + ' of ' + t.records.length + ' rows</span>' +
+    if (sh.rowNums && sh.total) h += '<div class="notice" style="margin:0 0 12px">This tab has ' + sh.total + ' rows; the latest ' + (sh.rows.length - (sh.rowNums ? sh.rowNums.filter((x, i) => i < sh.rows.length && x <= 20).length : 0)) + ' are shown.</div>';
+    h += '<div class="kpis" style="margin-bottom:12px">' +
+      kpi('Rows', String(t.records.length), list_.length === t.records.length ? 'all shown' : list_.length + ' match the filters') +
+      kpi('Latest entry', last ? 'Row ' + last.rowNum : '—', last ? esc(t.usedCols.map((j) => last.raw[j]).filter(filledCell).slice(0, 3).join(' · ')).slice(0, 80) : '') +
+      (newestDate ? kpi('Newest date', fmtDate(newestDate), 'in “' + esc(t.label(dateJ)) + '”') : '') +
+      kpi('New since you opened', String(nFresh), nFresh ? '<a href="#" data-act="sheet-only-new">' + (st.onlyNew ? 'show all rows' : 'show only these') + '</a>' : 'auto-checks every 30 s') + '</div>';
+    h += '<div class="filters">' + searchFilter('sheet', 'Search in ' + sh.name + '…') +
+      selectFilter('sheet', 'col', 'In all columns', t.usedCols.map((j) => [String(j), 'Only in “' + t.label(j) + '”'])) +
+      (dateJ >= 0 ? periodControls('sheet', 'all') : '') +
+      '<span class="muted small">' + list_.length + ' of ' + t.records.length + ' rows</span>' +
       csvBtn('sheet-tab') + (canWrite() ? '<button class="btn sm" data-act="sheet-addcol">' + icon('plus') + 'Column</button><button class="btn primary" data-act="sheet-add">' + icon('plus') + 'Add row</button>' : '') + '</div>';
     h += '<div class="card">' + dataTable('sheet-tab', cols, list_, {
       name: sh.name,
-      empty: t.records.length ? 'No rows match the search' : 'No rows yet',
+      sort: { k: 'row', dir: 'desc' }, // the entry added last is on top
+      rowClass: (r) => (sh.fresh && sh.fresh[r.sig] ? 'row-new' : ''),
+      empty: t.records.length ? 'No rows match the filters' : 'No rows yet',
       actions: (r) => '<button class="btn ghost sm icon" title="Edit" data-act="sheet-edit" data-id="' + r.rowNum + '">' + icon('edit') + '</button>' +
         '<button class="btn ghost sm icon danger" title="Delete" data-act="sheet-del" data-id="' + r.rowNum + '">' + icon('trash') + '</button>',
     }) + '</div>';
-    h += '<p class="small muted">Changes are written straight to the "' + esc(sh.name) + '" tab of the Google Sheet. Row numbers refer to the sheet.</p>';
+    h += '<p class="small muted">The entry added last is on top' + (dateJ >= 0 ? ' — click “' + esc(t.label(dateJ)) + '” to order by date' : '') + ', or any other column name to sort by it. The page re-reads the sheet when you open it, after any save or sync, and every 30 seconds. Changes are written straight to the "' + esc(sh.name) + '" tab; # is the sheet row number.</p>';
     return h;
   }
+  // Always current: re-read when the page opens (quietly, the old rows stay on screen),
+  // after anything is saved elsewhere, and every 30 seconds while the page is open.
   viewSheet.after = function () {
-    if (!S.sheet) loadSheetTab('');
+    if (!S.sheet || !S.sheet.rows) { if (!S.sheetBusy) loadSheetTab(S.sheet && S.sheet.name || ''); }
+    else if (S.sheetNav !== S.navSeq || S.sheetStale || Date.now() - (S.sheet.at || 0) > 60000) loadSheetTab(S.sheet.name, null, true);
+    S.sheetNav = S.navSeq;
+    if (!S.sheetTimer) {
+      S.sheetTimer = setInterval(() => {
+        if (route().page !== 'sheet' || !S.user) { clearInterval(S.sheetTimer); S.sheetTimer = null; return; }
+        if (document.hidden || document.querySelector('.modal') || !S.sheet || !S.sheet.name) return;
+        loadSheetTab(S.sheet.name, null, true);
+      }, 30000);
+    }
   };
 
   function afterSheetChange() {
     const name = S.sheet.name;
-    return loadSheetTab(name).then(() => {
+    S.sheetBusy = false;
+    return loadSheetTab(name, null, true).then(() => {
       if (isLinkedTab(name)) return syncEmployees(true).catch((e) => toast(e.message, true));
     });
   }
 
   function openSheetRow(rowNum) {
     const sh = S.sheet;
-    const t = parseTab(sh.rows);
+    const t = parseTab(sh.rows, sh.rowNums);
     const rec = rowNum ? t.records.find((r) => r.rowNum === rowNum) : null;
     const width = Math.max(t.width, t.usedCols.length ? t.usedCols[t.usedCols.length - 1] + 1 : 0);
     const raw = rec ? rec.raw : new Array(width).fill('');
@@ -1998,7 +2105,7 @@
 
   async function deleteSheetRow(rowNum) {
     const sh = S.sheet;
-    const rec = parseTab(sh.rows).records.find((r) => r.rowNum === rowNum);
+    const rec = parseTab(sh.rows, sh.rowNums).records.find((r) => r.rowNum === rowNum);
     if (!rec || !confirm('Delete row ' + rowNum + ' from "' + sh.name + '"? This cannot be undone.')) return;
     try {
       await api('sheetRowDelete', { name: sh.name, row: rowNum, original: rec.raw });
@@ -2009,7 +2116,7 @@
 
   function openAddColumn() {
     const sh = S.sheet;
-    const t = parseTab(sh.rows);
+    const t = parseTab(sh.rows, sh.rowNums);
     openModal('Add column · ' + sh.name, '<label class="field">Column name<input class="input" name="label" placeholder="e.g. Salary"></label>', {
       submit: 'Add column',
       onSubmit: async (form) => {
@@ -3737,6 +3844,7 @@
       case 'open-sheet-tab': e.preventDefault(); location.hash = '#/sheet'; loadSheetTab(el.dataset.id); break;
       case 'sheet-tab': ui('sheet').q = ''; loadSheetTab(el.dataset.id); break;
       case 'sheet-reload': loadSheetTab(S.sheet && S.sheet.name); break;
+      case 'sheet-only-new': e.preventDefault(); ui('sheet').onlyNew = ui('sheet').onlyNew ? '' : '1'; S.ui.pg = {}; renderPage(); break;
       case 'sheet-add': openSheetRow(0); break;
       case 'sheet-edit': openSheetRow(Number(el.dataset.id)); break;
       case 'sheet-del': deleteSheetRow(Number(el.dataset.id)); break;
@@ -4098,7 +4206,7 @@
   });
   document.addEventListener('change', (e) => { if (e.target.matches('[data-act-change=sheet-tab]')) { ui('sheet').q = ''; loadSheetTab(e.target.value); } });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && $('#modal-root').innerHTML) closeModal(); });
-  window.addEventListener('hashchange', () => { closeModal(); S.estError = null; renderPage(); window.scrollTo(0, 0); });
+  window.addEventListener('hashchange', () => { S.navSeq = (S.navSeq || 0) + 1; closeModal(); S.estError = null; renderPage(); window.scrollTo(0, 0); });
 
   // ---------------------------------------------------------------------------
   // Boot

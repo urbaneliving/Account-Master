@@ -523,3 +523,7 @@ textarea.ainput { resize: vertical; display: block; }
 .flow-row { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; font-size: 13px; margin-bottom: 6px; }
 .flow-bar { grid-column: 1 / -1; height: 5px; background: var(--surface-2); border-radius: 3px; overflow: hidden; }
 .flow-bar i { display: block; height: 100%; background: var(--brand, #c00000); opacity: .55; border-radius: 3px; }
+
+/* Sheet data: rows added since the page was opened */
+table.data tr.row-new > td { background: var(--good-soft); }
+table.data tr.row-new > td:first-child { box-shadow: inset 3px 0 0 var(--good); }
