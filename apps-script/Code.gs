@@ -7,7 +7,7 @@
  * the Web App URL in assets/js/config.js.
  */
 
-const API_VERSION = '2026-12-02.2';
+const API_VERSION = '2026-12-02.3';
 const DOCS_FOLDER = 'Urbane Living - Client Documents';
 const MAX_DOC_BYTES = 10 * 1024 * 1024;
 const SPREADSHEET_ID = '1MAtOq_XKFCRWr7cMFMWYiEVXl71C9tokYj2NCeA2pkQ';
@@ -747,7 +747,7 @@ function readSettingsRaw_() {
       if (r.key === 'company') s.company = Object.assign(s.company, v);
       else if (r.key === 'employeeSource') s.employeeSource = v;
       else if (r.key === 'attendance') s.attendance = Object.assign(s.attendance, v);
-      else if (r.key === 'mirror') s.mirror = Object.assign(s.mirror, v, { readEnabled: true });
+      else if (r.key === 'mirror') s.mirror = Object.assign(s.mirror, v, { readEnabled: true, enabled: true }); // both ways, always
       else if (r.key === 'dayBookRules' && Array.isArray(v)) { s.dayBookRules = v; s.dayBookRulesCustom = true; }
       else if (r.key === 'estimateCounter') s.estimateCounter = Number(v) || s.estimateCounter;
       else if (r.key === 'estimateTemplate') s.estimateTemplate = v;
@@ -793,7 +793,7 @@ function saveSettings_(user, settings) {
     const m = settings.mirror;
     const id = (String(m.spreadsheetId || '').match(/\/d\/([a-zA-Z0-9-_]+)/) || [])[1] || String(m.spreadsheetId || '').trim();
     const old = readSettings_().mirror;
-    const cfg = { enabled: !!m.enabled, readEnabled: !!m.readEnabled, expenseTabs: m.expenseTabs !== false, spreadsheetId: id, tab: String(m.tab || 'Day Book').trim().slice(0, 80) || 'Day Book', lastSync: old.lastSync || '', lastResult: old.lastResult || '' };
+    const cfg = { enabled: true, readEnabled: true, expenseTabs: m.expenseTabs !== false, spreadsheetId: id, tab: String(m.tab || 'Day Book').trim().slice(0, 80) || 'Day Book', lastSync: old.lastSync || '', lastResult: old.lastResult || '' };
     if (id && (cfg.enabled || cfg.readEnabled)) mirrorSheet_(cfg);
     entries.push(['mirror', cfg]);
   }
@@ -873,14 +873,21 @@ function sheetTabs_(name, isAdmin) {
   const hidden = readSettings_().hiddenTabs;
   const tabs = ss.getSheets().map(function (sh) { return sh.getName(); })
     .filter(function (n) { return !(n in SCHEMA) && (isAdmin || hidden.indexOf(n) < 0); });
-  if (!name || tabs.indexOf(name) < 0) name = tabs[0] || '';
-  if (!name) return { tabs: tabs, name: '', rows: [] };
-  const sh = ss.getSheetByName(name);
+  // the dashboard's own data, to look at (changed only through the dashboard's pages)
+  const appTabs = APP_VIEW_TABS_.filter(function (n) { return ss.getSheetByName(n); });
+  const all = tabs.concat(appTabs);
+  if (!name || all.indexOf(name) < 0) name = tabs[0] || appTabs[0] || '';
+  if (!name) return { tabs: tabs, appTabs: appTabs, name: '', rows: [] };
+  const res = sheetTabRows_(ss.getSheetByName(name));
+  return Object.assign(res, { tabs: tabs, appTabs: appTabs, name: name, readOnly: appTabs.indexOf(name) >= 0 });
+}
+const APP_VIEW_TABS_ = ['SalaryPayments', 'SalaryAdvances', 'EmployeeExpenses', 'ClientPayments', 'ClientWork', 'OfficeExpenses', 'Clients', 'Attendance', 'LeaveRequests', 'Documents'];
+function sheetTabRows_(sh) {
   const total = sh.getLastRow();
   const lastCol = Math.min(sh.getLastColumn(), 60);
-  if (!total || !lastCol) return { tabs: tabs, name: name, rows: [], totalRows: 0 };
+  if (!total || !lastCol) return { rows: [], totalRows: 0 };
   const MAX = 5000, HEAD = 20;
-  if (total <= MAX) return { tabs: tabs, name: name, rows: sh.getRange(1, 1, total, lastCol).getDisplayValues(), totalRows: total };
+  if (total <= MAX) return { rows: sh.getRange(1, 1, total, lastCol).getDisplayValues(), totalRows: total };
   // A long tab: the header part + the LATEST rows (new entries are at the bottom of the sheet).
   const head = sh.getRange(1, 1, HEAD, lastCol).getDisplayValues();
   const from = total - (MAX - HEAD) + 1;
@@ -888,7 +895,7 @@ function sheetTabs_(name, isAdmin) {
   const rowNums = [];
   for (let i = 1; i <= HEAD; i++) rowNums.push(i);
   for (let i = from; i <= total; i++) rowNums.push(i);
-  return { tabs: tabs, name: name, rows: head.concat(tail), rowNums: rowNums, totalRows: total };
+  return { rows: head.concat(tail), rowNums: rowNums, totalRows: total };
 }
 
 function editableTab_(name, user) {
@@ -1518,7 +1525,7 @@ function onlyAppRows_(sh) {
 
 // Empty spreadsheetId = the Day Book is a tab of this same (office) spreadsheet.
 function mirrorSheet_(cfg, noCreate) {
-  const ss = dayBookBook_(cfg, noCreate);
+  const ss = dayBookBook_(cfg, true); // reads and writes use the same Day Book
   let sh = ss.getSheetByName(cfg.tab || 'Day Book');
   if (!sh) {
     if (noCreate) return { sh: null, ss: ss, name: ss.getName() };
@@ -1544,16 +1551,56 @@ function mirrorRow_(table, r) {
     case 'ClientPayments': return [r.date, '', Number(r.amount) || 0, 'Received from ' + client(r.clientId) + (pay(r) ? ' (' + pay(r) + ')' : ''), client(r.clientId)];
     case 'ClientWork': return [r.date, Number(r.amount) || 0, '', [r.costType, r.description, r.vendor].filter(String).join(' — '), client(r.clientId) + ' Site'];
     case 'OfficeExpenses': return [r.date, Number(r.amount) || 0, '', [r.description || r.category, r.paidTo].filter(String).join(' — ') + (r.mode ? ' (' + r.mode + ')' : ''), r.category];
-    case 'SalaryAdvances': return [r.date, Number(r.amount) || 0, '', emp(r.employeeId) + ' advance' + (r.mode ? ' (' + r.mode + ')' : ''), emp(r.employeeId) + ' Advance'];
-    case 'SalaryPayments': return [r.paidDate, Number(r.paidAmount) || 0, '', emp(r.employeeId) + ' salary for ' + r.salaryMonth + (r.mode ? ' (' + r.mode + ')' : ''), emp(r.employeeId) + ' Salary'];
+    case 'SalaryAdvances': return [r.date, Number(r.amount) || 0, '', 'Being Payment to ' + (r.mode ? r.mode + ' ' : '') + emp(r.employeeId) + ' Advance', emp(r.employeeId) + ' Advance (' + monthName_(r.salaryMonth) + ')'];
+    case 'SalaryPayments': return [r.paidDate, Number(r.paidAmount) || 0, '', 'Being Payment to ' + (r.mode ? r.mode + ' ' : '') + emp(r.employeeId) + ' Salary', emp(r.employeeId) + ' Salary for ' + monthName_(r.salaryMonth)];
   }
   return null;
 }
 
+function monthName_(m) {
+  const x = String(m || '').match(/^(\d{4})-(\d{2})/);
+  return x ? ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][Number(x[2]) - 1] + ' ' + x[1] : String(m || '');
+}
+
+// An expense typed in the dashboard goes into the employee's own expense tab
+// ("<Name> Exp Sheet"), marked "App <id>" in Remarks so it is not read back twice.
+const APP_MARK_ = /^App\s+[A-Z]{2}[\w-]*$/;
+function expenseRowFor_(r) {
+  const what = [r.expenseType, r.fromTo, r.notes].filter(function (x) { return String(x || '').trim() && !/\[/.test(x); }).join(' — ');
+  return [r.date, (Number(r.km) ? 'Conveyance ' + r.km + ' km × ' + (Number(r.rate) || '') + ' — ' : '') + (what || 'Expense'), Number(r.amount) || 0, '', 'App ' + r.id];
+}
+function mirrorExpense_(r, op) {
+  const cfg = readSettings_().mirror;
+  const ss = ss_();
+  const emp = readTable_('Employees').filter(function (e) { return e.id === r.employeeId; })[0];
+  if (!emp && op !== 'delete') return;
+  let tab = emp ? expenseTabs_(ss, cfg.tab || 'Day Book').filter(function (t) { return t.emp.id === emp.id; })[0] : null;
+  let sh = tab ? tab.sh : null;
+  if (!sh && op === 'delete') {
+    // the employee may be gone: look in every tab for the mark
+    ss.getSheets().forEach(function (x) { if (!sh && !SCHEMA[x.getName()] && x.getLastRow() && x.createTextFinder('App ' + r.id).matchEntireCell(true).findNext()) sh = x; });
+    if (!sh) return;
+  }
+  if (!sh) {
+    sh = ss.insertSheet(emp.name + ' Exp Sheet');
+    sh.getRange(1, 1, 2, 5).setValues([['', emp.name + ' Exp Sheet', '', '', ''], ['Date', 'Particulars', 'Dr Amount', 'Cr Amount', 'Remarks']]);
+    sh.getRange(2, 1, 1, 5).setFontWeight('bold');
+  }
+  const hit = sh.getLastRow() ? sh.createTextFinder('App ' + r.id).matchEntireCell(true).findNext() : null;
+  if (op === 'delete') { if (hit) sh.deleteRow(hit.getRow()); return; }
+  const row = expenseRowFor_(r);
+  const at = hit ? hit.getRow() : sh.getLastRow() + 1;
+  sh.getRange(at, 1, 1, 5).setValues([row]);
+}
+
 function mirror_(table, r, op) {
+  if (table === 'EmployeeExpenses') {
+    if (op !== 'delete' && /\[(import:|daybook)/.test(r.notes || '')) return;
+    try { mirrorExpense_(r, op); } catch (e) { audit_({ email: 'system' }, 'accountant sheet failed', table, r.id, String(e && e.message || e).slice(0, 200)); }
+    return;
+  }
   if (MIRROR_TABLES.indexOf(table) < 0) return;
   const cfg = readSettings_().mirror;
-  if (!cfg.enabled) return;
   if (op !== 'delete' && /\[(import:|daybook)/.test(r.notes || '')) return;
   try {
     const m = mirrorSheet_(cfg);
@@ -1574,13 +1621,44 @@ function mirror_(table, r, op) {
   }
 }
 
+function mirrorBackfill_() {
+  const cfg = readSettings_().mirror;
+  const m = mirrorSheet_(cfg);
+  const last = m.sh.getLastRow();
+  const have = {};
+  if (last > 1) m.sh.getRange(2, m.refCol, last - 1, 1).getValues().forEach(function (x) { have[String(x[0])] = true; });
+  const out = [];
+  MIRROR_TABLES.forEach(function (t) {
+    readTable_(t).forEach(function (r) {
+      if (have[r.id] || /\[(import:|daybook)/.test(r.notes || '')) return;
+      const row = mirrorRow_(t, r);
+      if (row && row[0] && (Number(row[1]) || Number(row[2]))) out.push({ row: row, id: r.id });
+    });
+  });
+  if (out.length) {
+    const width = m.refCol;
+    m.sh.getRange(last + 1, 1, out.length, width).setValues(out.map(function (o) { const a = o.row.slice(); while (a.length < width) a.push(''); a[width - 1] = o.id; return a; }));
+  }
+  // employee expenses typed in the dashboard → their tabs
+  let ex = 0;
+  const marks = {};
+  ss_().getSheets().forEach(function (x) {
+    if (SCHEMA[x.getName()] || !x.getLastRow()) return;
+    x.createTextFinder('^App [A-Z]{2}[\\w-]*$').useRegularExpression(true).findAll().forEach(function (c) { marks[String(c.getValue()).slice(4)] = true; });
+  });
+  readTable_('EmployeeExpenses').forEach(function (r) {
+    if (marks[r.id] || /\[(import:|daybook)/.test(r.notes || '')) return;
+    mirrorExpense_(r, 'upsert'); ex++;
+  });
+  return out.length + ex;
+}
+
 function mirrorSyncAll_(user) {
   needRole_(user, WRITE_ROLES);
   const cfg = readSettings_().mirror;
-  if (!cfg.enabled) throw err_('Turn on the accountant sheet first');
   let n = 0;
-  MIRROR_TABLES.forEach(function (t) {
-    readTable_(t).forEach(function (r) { if (!/\[import:/.test(r.notes || '')) { mirror_(t, r, 'upsert'); n++; } });
+  MIRROR_TABLES.concat(['EmployeeExpenses']).forEach(function (t) {
+    readTable_(t).forEach(function (r) { if (!/\[(import:|daybook)/.test(r.notes || '')) { mirror_(t, r, 'upsert'); n++; } });
   });
   audit_(user, 'sync', 'Accountant sheet', '', n + ' entries');
   return { synced: n };
@@ -2216,6 +2294,7 @@ function parseExpenseTab_(tab, defaultRate) {
   lines.advances = tabAdv;
   v.forEach(function (row, ri) {
     row.forEach(function (x, ci) { if (String(x).trim().toLowerCase() === 'date') { tableAt[ci] = ri; delete lastDate[ci]; } });
+    if (row.some(function (x) { return APP_MARK_.test(String(x).trim()); })) return; // written by the dashboard (already a record)
     for (let c = 0; c < row.length; c++) {
       let date = cellDate_(row[c], anchor);
       // a second line of the same day is often written without the date again
@@ -2486,14 +2565,17 @@ function syncDayBookRun_(user) {
       res.removed++;
     });
     lock.waitLock(30000);
-    try { flushRun_(user); res.monthsFixed = fixMonths_(); } finally { lock.releaseLock(); }
+    try {
+      flushRun_(user); res.monthsFixed = fixMonths_();
+      if (!res.more) { try { res.written = mirrorBackfill_(); } catch (e) { res.writeError = String(e && e.message || e).slice(0, 120); } }
+    } finally { lock.releaseLock(); }
     mark('saved');
   } finally {
     RUN_ = null;
     releaseSync_();
   }
   res.timing = timing.join(', ');
-  const summary = (res.noDayBook ? 'No "' + cfg.tab + '" tab found. ' : '') + res.added + ' added, ' + res.changed + ' changed, ' + res.removed + ' removed, ' + res.ignored + ' ignored' + (res.expenses ? ', ' + res.expenses + ' employee expense lines read from ' + res.tabs.length + ' tabs' : '') + (res.salaryUpdated ? ', ' + res.salaryUpdated + ' salaries updated from the Salary Sheet' : '') + (res.undoneImport ? ' (old file import ' + res.undoneImport + ' replaced)' : '') + (res.more ? ' — part done, continuing' : '') + ' · took ' + res.timing;
+  const summary = (res.noDayBook ? 'No "' + cfg.tab + '" tab found. ' : '') + res.added + ' added, ' + res.changed + ' changed, ' + res.removed + ' removed, ' + res.ignored + ' ignored' + (res.expenses ? ', ' + res.expenses + ' employee expense lines read from ' + res.tabs.length + ' tabs' : '') + (res.salaryUpdated ? ', ' + res.salaryUpdated + ' salaries updated from the Salary Sheet' : '') + (res.undoneImport ? ' (old file import ' + res.undoneImport + ' replaced)' : '') + (res.written ? ', ' + res.written + ' dashboard entries written to the sheet' : '') + (res.more ? ' — part done, continuing' : '') + ' · took ' + res.timing;
   const after = readSettings_();
   const entries = [['mirror', Object.assign(after.mirror, { lastSync: new Date().toISOString(), lastResult: summary, lastError: '' })]];
   if (Object.keys(SALARY_MONTHS_).length) entries.push(['salarySheet', SALARY_MONTHS_]);

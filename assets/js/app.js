@@ -1060,7 +1060,7 @@
   }
 
   // The dashboard needs the Apps Script code from this same release.
-  const NEEDED_API = '2026-12-02.2';
+  const NEEDED_API = '2026-12-02.3';
   function backendNotice() {
     if (DEMO || !S.user || !canWrite()) return '';
     const v = S.apiVersion || 'old';
@@ -1914,7 +1914,7 @@
       const keep = S.sheet && S.sheet.name === r.name ? (S.sheet.fresh || {}) : {};
       Object.keys(keep).forEach((k) => { if (Date.now() - keep[k] < 10 * 60000) fresh[k] = fresh[k] || keep[k]; });
       S.sheetSeen[r.name] = new Set(t.records.map((x) => x.sig));
-      S.sheet = { tabs: r.tabs, name: r.name, rows: r.rows, rowNums: r.rowNums || null, total: r.totalRows || 0, loading: false, refreshing: false, error: '', at: Date.now(), fresh: fresh };
+      S.sheet = { tabs: r.tabs, appTabs: r.appTabs || [], readOnly: !!r.readOnly, name: r.name, rows: r.rows, rowNums: r.rowNums || null, total: r.totalRows || 0, loading: false, refreshing: false, error: '', at: Date.now(), fresh: fresh };
       S.sheetBusy = false;
       const nNew = Object.keys(fresh).filter((k) => !keep[k]).length;
       if (quiet && nNew) toast(nNew + ' new row' + (nNew > 1 ? 's' : '') + ' in ' + r.name);
@@ -1954,6 +1954,17 @@
     return md > dm ? false : true;
   }
 
+  const APP_TAB_LABEL = {
+    SalaryPayments: 'Salary payments', SalaryAdvances: 'Salary advances', EmployeeExpenses: 'Employee expenses', ClientPayments: 'Client payments',
+    ClientWork: 'Site costs', OfficeExpenses: 'Office expenses', Clients: 'Clients', Attendance: 'Attendance', LeaveRequests: 'Leave requests', Documents: 'Documents',
+  };
+  // employeeId / clientId cells of the dashboard's own tabs → the person's name
+  function idName(field, v) {
+    if (!v) return v;
+    if (field === 'employeeId') { const e = rows('Employees').find((x) => x.id === v); return e ? e.name : v; }
+    if (field === 'clientId') { const c = rows('Clients').find((x) => x.id === v); return c ? c.name : v; }
+    return v;
+  }
   const isLinkedTab = (name) => S.settings && S.settings.employeeSource && S.settings.employeeSource.tab === name;
 
   function viewSheet() {
@@ -1961,7 +1972,7 @@
     const hiddenTabs = (S.settings && S.settings.hiddenTabs) || [];
     const isHidden = sh && hiddenTabs.includes(sh.name);
     let h = pageHead('Sheet data', 'All other tabs of the Google Sheet — view, add, edit and delete rows',
-      (isAdmin() && sh && sh.name ? '<button class="btn" data-act="sheet-hide">' + (isHidden ? 'Show to everyone' : 'Hide from non-admins') + '</button>' : '') +
+      (isAdmin() && sh && sh.name && !sh.readOnly ? '<button class="btn" data-act="sheet-hide">' + (isHidden ? 'Show to everyone' : 'Hide from non-admins') + '</button>' : '') +
       (sh && sh.at ? '<span class="muted small" style="align-self:center">' + (sh.refreshing ? 'Updating…' : 'Live · updated ' + new Date(sh.at).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })) + '</span>' : '') +
       '<button class="btn" data-act="sheet-reload">' + icon('refresh') + 'Refresh</button>');
     if (!sh || (sh.loading && !sh.tabs)) {
@@ -1972,27 +1983,33 @@
       return h + '<div class="card"><div class="card-body"><div class="form-error">' + esc(sh.error) + '</div>' +
         (old ? '<p class="muted">The Apps Script code is older than this page. Paste the latest <code>Code.gs</code> and deploy a <b>New version</b>.</p>' : '') + '</div></div>';
     }
-    if (!sh.tabs.length) return h + '<div class="card"><div class="empty">The sheet has no other tabs besides the app’s own tabs. Add a tab in Google Sheets and press Refresh.</div></div>';
+    const appTabs = sh.appTabs || [];
+    if (!sh.tabs.length && !appTabs.length) return h + '<div class="card"><div class="empty">The sheet has no other tabs besides the app’s own tabs. Add a tab in Google Sheets and press Refresh.</div></div>';
+    const allTabs = sh.tabs.concat(appTabs);
+    const tabLabel = (t) => (appTabs.includes(t) ? '📱 ' + (APP_TAB_LABEL[t] || t) : t);
 
     h += '<div class="tab-pills" role="tablist">' + sh.tabs.map((t) => '<button role="tab" title="' + esc(t) + '" data-act="sheet-tab" data-id="' + esc(t) + '" class="' + (t === sh.name ? 'active' : '') + '">' + esc(t) +
       (isLinkedTab(t) ? ' · Employees' : '') + (hiddenTabs.includes(t) ? ' 🔒' : '') + '</button>').join('') + '</div>' +
-      '<label class="field tab-pick">Sheet tab (' + sh.tabs.length + ')<select class="input" data-act-change="sheet-tab">' +
-      sh.tabs.map((t) => '<option' + (t === sh.name ? ' selected' : '') + '>' + esc(t) + '</option>').join('') + '</select></label>';
+      (appTabs.length ? '<div class="small muted tab-pills-hint" style="margin:-8px 0 6px">Dashboard entries (every save in the dashboard lands here — view only):</div><div class="tab-pills" role="tablist">' + appTabs.map((t) => '<button role="tab" data-act="sheet-tab" data-id="' + esc(t) + '" class="' + (t === sh.name ? 'active' : '') + '">' + esc(tabLabel(t)) + '</button>').join('') + '</div>' : '') +
+      '<label class="field tab-pick">Sheet tab (' + allTabs.length + ')<select class="input" data-act-change="sheet-tab">' +
+      allTabs.map((t) => '<option value="' + esc(t) + '"' + (t === sh.name ? ' selected' : '') + '>' + esc(tabLabel(t)) + '</option>').join('') + '</select></label>';
+    const ro = !!sh.readOnly || !canWrite();
     if (sh.loading) return h + '<div class="loading" style="min-height:200px"><div class="spinner"></div></div>';
     if (sh.error) h += '<div class="form-error" style="margin-bottom:12px">' + esc(sh.error) + '</div>';
 
     const t = parseTab(sh.rows, sh.rowNums);
     if (isHidden) h += '<div class="notice" style="margin:0 0 12px">🔒 Hidden: only Admins can see this tab.</div>';
+    if (sh.readOnly) h += '<div class="notice" style="margin:0 0 12px">📱 The dashboard’s own record of ' + esc(APP_TAB_LABEL[sh.name] || sh.name) + '. Add or change these on their dashboard page; money entries are also written into the Day Book.</div>';
     if (isLinkedTab(sh.name)) {
       h += '<div class="notice" style="margin:0 0 12px">This tab is linked to <a href="#/salary"><b>Employees &amp; salary</b></a>. Rows you add or edit here are synced to the employee list automatically.</div>';
     }
     if (!t.usedCols.length) {
-      return h + '<div class="card"><div class="empty">This tab is empty.' + (canWrite() ? ' Add columns to create the header row.<div style="margin-top:12px"><button class="btn primary" data-act="sheet-addcol">' + icon('plus') + 'Add column</button></div>' : '') + '</div></div>';
+      return h + '<div class="card"><div class="empty">This tab is empty.' + (!ro ? ' Add columns to create the header row.<div style="margin-top:12px"><button class="btn primary" data-act="sheet-addcol">' + icon('plus') + 'Add column</button></div>' : '') + '</div></div>';
     }
     // The first column that holds dates (by name or by its values) orders the rows: newest first.
     let dateJ = -1, dmy = true;
     // the dashboard's own check column (a hash) means nothing to people
-    const shownCols = t.usedCols.filter((j) => !/^app sync$/i.test(t.label(j)));
+    const shownCols = t.usedCols.filter((j) => !/^app sync$/i.test(t.label(j)) && !(sh.readOnly && /^(id|createdBy|updatedBy|passwordHash|salt|data|logs|fileId|hash)$/.test(t.label(j))));
     const colInfo = shownCols.map((j) => {
       const vals = t.records.map((r) => r.raw[j]).filter(filledCell);
       const d1 = dayFirst(vals);
@@ -2016,7 +2033,7 @@
         k: k, l: lbl, r: numeric && !isPhone, primary: n === 0,
         // dates sort as dates (newest first works across months), row number breaks ties
         v: (r) => (c.isDate ? (sheetDate(r.raw[j], c.dmy) || '0000') + '|' + String(r.rowNum).padStart(6, '0') : numeric && !isPhone ? (cellNum(r.raw[j]) || 0) : String(r.raw[j] || '')),
-        f: (r) => esc(r.raw[j]),
+        f: (r) => (sh.readOnly ? esc(idName(lbl, r.raw[j])) : esc(r.raw[j])),
         total: money && vals.length > 1,
         csv: (r) => r.raw[j],
       };
@@ -2044,13 +2061,13 @@
       selectFilter('sheet', 'col', 'In all columns', t.usedCols.map((j) => [String(j), 'Only in “' + t.label(j) + '”'])) +
       (dateJ >= 0 ? periodControls('sheet', 'all') : '') +
       '<span class="muted small">' + list_.length + ' of ' + t.records.length + ' rows</span>' +
-      csvBtn('sheet-tab') + (canWrite() ? '<button class="btn sm" data-act="sheet-addcol">' + icon('plus') + 'Column</button><button class="btn primary" data-act="sheet-add">' + icon('plus') + 'Add row</button>' : '') + '</div>';
+      csvBtn('sheet-tab') + (!ro ? '<button class="btn sm" data-act="sheet-addcol">' + icon('plus') + 'Column</button><button class="btn primary" data-act="sheet-add">' + icon('plus') + 'Add row</button>' : '') + '</div>';
     h += '<div class="card">' + dataTable('sheet-tab', cols, list_, {
       name: sh.name,
       sort: { k: 'row', dir: 'desc' }, // the entry added last is on top
       rowClass: (r) => (sh.fresh && sh.fresh[r.sig] ? 'row-new' : ''),
       empty: t.records.length ? 'No rows match the filters' : 'No rows yet',
-      actions: (r) => '<button class="btn ghost sm icon" title="Edit" data-act="sheet-edit" data-id="' + r.rowNum + '">' + icon('edit') + '</button>' +
+      actions: ro ? null : (r) => '<button class="btn ghost sm icon" title="Edit" data-act="sheet-edit" data-id="' + r.rowNum + '">' + icon('edit') + '</button>' +
         '<button class="btn ghost sm icon danger" title="Delete" data-act="sheet-del" data-id="' + r.rowNum + '">' + icon('trash') + '</button>',
     }) + '</div>';
     h += '<p class="small muted">The entry added last is on top' + (dateJ >= 0 ? ' — click “' + esc(t.label(dateJ)) + '” to order by date' : '') + ', or any other column name to sort by it. The page re-reads the sheet when you open it, after any save or sync, and every 30 seconds. Changes are written straight to the "' + esc(sh.name) + '" tab; # is the sheet row number.</p>';
@@ -3437,11 +3454,11 @@
       '<label class="field">Accountant’s spreadsheet link (optional)<input class="input" name="spreadsheetId" placeholder="Empty = Day Book tab of this same office sheet" value="' + esc(m.spreadsheetId ? 'https://docs.google.com/spreadsheets/d/' + m.spreadsheetId + '/edit' : '') + '"><span class="field-hint">Leave empty when the Day Book, Salary Sheet and employee expense tabs are in the office Google Sheet (as now). Only for a separate file: paste its link and Share it (Editor) with the Google account that owns the Apps Script.</span></label>' +
       '<label class="field">Day Book tab name<input class="input" name="tab" value="' + esc(m.tab || 'Day Book') + '"></label>' +
       '<input type="checkbox" name="readEnabled" checked hidden><p class="small" style="margin:0">✅ <b>Sheet → Dashboard</b> is always on: the Day Book, Salary Sheet and expense tabs are read automatically. If the link above has no “Day Book” tab, the office sheet’s own Day Book is used.</p>' +
-      '<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" name="enabled"' + (m.enabled ? ' checked' : '') + '> <b>Dashboard → Sheet</b>: write dashboard entries into the Day Book</label>' +
+      '<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" name="enabled" checked disabled> <b>Dashboard → Sheet</b>: always on — salary, advances, payments and costs go into the Day Book, employee expenses into their own expense tab</label>' +
       '<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" name="expenseTabs"' + (m.expenseTabs !== false ? ' checked' : '') + '> <b>Employee expense tabs</b>: read each employee’s own tab (Divya Singh, Archit Conve Sheet, Ayush…) into Employees &amp; salary → Expenses</label>' +
       '<div class="sp"><button class="btn primary" type="submit">Save &amp; connect</button>' +
       '<button class="btn" type="button" data-act="daybook-sync">' + icon('refresh') + 'Sync now</button><button class="btn" type="button" data-act="daybook-preview">Preview</button>' +
-      (m.enabled ? '<button class="btn" type="button" data-act="mirror-sync">Copy dashboard entries to sheet</button>' : '') + '</div></form>' +
+      '<button class="btn" type="button" data-act="mirror-sync">Copy dashboard entries to sheet</button>' + '</div></form>' +
       (m.lastError ? '<div class="notice" style="margin:12px 0 0;border-color:var(--bad,#c00000)"><b>Last sync failed:</b> ' + esc(m.lastError) + '<div class="small">Press “Sync now” again. If it fails again, open Apps Script, run <b>runSyncNow</b> and send the Execution log.</div></div>' : '') +
       (m.lastSync ? '<p class="small muted" style="margin-bottom:0">Last sync: <b>' + esc(fmtStamp(m.lastSync)) + '</b> — ' + esc(m.lastResult || '') + '</p>' : '') +
       '</div></div><div class="card"><div class="card-head"><h2>Good to know</h2></div><div class="card-body small" style="line-height:1.7">' +
@@ -3464,7 +3481,7 @@
       const btn = $('button[type=submit]', e.target);
       btn.disabled = true;
       try {
-        const r = await api('saveSettings', { settings: { mirror: { spreadsheetId: fd.spreadsheetId.value, tab: fd.tab.value, enabled: fd.enabled.checked, readEnabled: fd.readEnabled.checked, expenseTabs: fd.expenseTabs.checked } } });
+        const r = await api('saveSettings', { settings: { mirror: { spreadsheetId: fd.spreadsheetId.value, tab: fd.tab.value, enabled: true, readEnabled: fd.readEnabled.checked, expenseTabs: fd.expenseTabs.checked } } });
         S.settings = r.settings;
         toast('Connected');
         if (r.settings.mirror.readEnabled) await runDayBookSync(true);
