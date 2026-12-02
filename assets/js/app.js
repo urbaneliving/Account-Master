@@ -508,6 +508,39 @@
     }
     return s;
   }
+  // Directors / VPs: money given to the company, paid for it from their own account / card / pocket,
+  // salary earned (Salary Sheet months) and money taken from it — and who owes whom.
+  const LEDGER_KIND = { gave: ['Given to company', 'good'], paid: ['Paid for company', 'accent'], salary: ['Salary earned', 'accent'], took: ['Taken from company', 'warn'] };
+  function ledgerCard(e, page) {
+    const list = (S.personLedger || {})[e.id];
+    if (!list || !list.length) return '';
+    const first = String(e.name || '').split(/\s+/)[0];
+    const t = { gave: 0, paid: 0, salary: 0, took: 0 };
+    let run = 0;
+    const rowsL = list.map((x, i) => { t[x.kind] += num(x.amount); run = round2(run + (x.kind === 'took' ? -1 : 1) * num(x.amount)); return Object.assign({ id: 'L' + i, n: i, run: run }, x); });
+    const bal = round2(t.gave + t.paid + t.salary - t.took);
+    const st = ui(page);
+    const shown = rowsL.filter((x) => !st.lk || x.kind === st.lk).filter((x) => matchQ(page, x.text, x.date));
+    let h = '<div class="card" style="margin-bottom:16px"><div class="card-head"><h2>Account with the company</h2><span class="badge ' + (bal >= 0 ? 'good' : 'bad') + '">' +
+      (Math.abs(bal) < 1 ? 'Settled' : bal > 0 ? 'Company owes ' + esc(first) + ' ' + inr(bal) : esc(first) + ' owes the company ' + inr(-bal)) + '</span></div><div class="card-body">' +
+      '<div class="kpis" style="margin-bottom:12px">' +
+      kpi('Given to company', inr(t.gave), 'money put in', 'good') +
+      kpi('Paid for company', inr(t.paid), 'own account / card / pocket') +
+      kpi('Salary earned', inr(t.salary), 'months in the Salary Sheet') +
+      kpi('Taken from company', inr(t.took), 'imprest, salary, repayment', t.took ? 'bad' : '') +
+      kpi('Balance', inr(Math.abs(bal)), Math.abs(bal) < 1 ? 'nothing due' : bal > 0 ? 'company owes ' + esc(first) : esc(first) + ' owes the company', bal >= 0 ? 'good' : 'bad') + '</div>' +
+      '<div class="filters">' + searchFilter(page, 'Search in the account…') + selectFilter(page, 'lk', 'All entries', Object.keys(LEDGER_KIND).map((k) => [k, LEDGER_KIND[k][0]])) + csvBtn('ledger-' + e.id) + '</div>' +
+      dataTable('ledger-' + e.id, [
+        { k: 'date', l: 'Date', v: (x) => x.date + String(x.n).padStart(5, '0'), f: (x) => esc(fmtDate(x.date)), csv: (x) => x.date },
+        { k: 'kind', l: 'Type', f: (x) => '<span class="badge ' + LEDGER_KIND[x.kind][1] + '">' + LEDGER_KIND[x.kind][0] + '</span>', csv: (x) => LEDGER_KIND[x.kind][0] },
+        { k: 'text', l: 'Details', primary: true, f: (x) => esc(x.text) },
+        { k: 'amount', l: 'Amount', r: true, v: (x) => (x.kind === 'took' ? -1 : 1) * num(x.amount), f: (x) => '<span class="' + (x.kind === 'took' ? 'neg' : 'pos') + '">' + (x.kind === 'took' ? '− ' : '+ ') + inr(x.amount) + '</span>' },
+        { k: 'run', l: 'Balance', r: true, v: (x) => x.run, f: (x) => inr(x.run) },
+      ], shown, { name: e.name + ' account', sort: { k: 'date', dir: 'desc' }, empty: 'No entries' }) +
+      '<p class="small muted" style="margin-bottom:0">From the Day Book (lines that name ' + esc(first) + ': received from them, paid from their account / card, or paid to them), their own expense tab, and their salary from the Salary Sheet. Balance + = the company owes ' + esc(first) + '.</p></div></div>';
+    return h;
+  }
+
   // Paid = nothing left to pay (by payments, or the advances already cover the salary).
   function slipStatus(s) {
     if (s.balance <= 0.009 && (s.pay || s.advances > 0 || s.overOut || s.overIn)) return 'Paid';
@@ -633,6 +666,7 @@
     S.salarySheet = r.salarySheet || {};
     S.tabAdvances = r.tabAdvances || {};
     S.tabSkipped = r.tabSkipped || {};
+    S.personLedger = r.personLedger || {};
     S.salaryLines = r.salaryLines || [];
     if (!ACCOUNTS_ROLES.includes(r.user.role)) S.data = Object.assign({}, S.data || {}, { Clients: r.clientsLite || [] }); // names only, no amounts
     S.approver = !!r.approver;
@@ -1092,7 +1126,7 @@
   }
 
   // The dashboard needs the Apps Script code from this same release.
-  const NEEDED_API = '2026-12-02.8';
+  const NEEDED_API = '2026-12-02.9';
   function backendNotice() {
     if (DEMO || !S.user || !canWrite()) return '';
     const v = S.apiVersion || 'old';
@@ -1857,6 +1891,7 @@
         .filter(Boolean).map((x) => '<span>' + esc(x) + '</span>').join('') + '</div></div>' +
       '<div class="page-actions">' + (canWrite() ? '<button class="btn" data-act="edit" data-t="Employees" data-id="' + esc(e.id) + '">' + icon('edit') + 'Edit</button>' : '') +
       '<button class="btn" data-act="print">' + icon('print') + 'Print</button></div></div></div>';
+    h += ledgerCard(e, 'employee');
 
     h += '<div class="filters"><input class="input" type="month" data-filter="month" value="' + esc(month) + '" aria-label="Month">' + rangeTag(month) +
       addBtn('EmployeeExpenses', 'Add expense', { employeeId: e.id, salaryMonth: month }) + addBtn('SalaryAdvances', 'Give advance', { employeeId: e.id, salaryMonth: month }) + '</div>';
@@ -2980,6 +3015,7 @@
     }
     const s = mySalary(st.month);
     const status = slipStatus(s);
+    h += ledgerCard(e, 'me');
     h += '<div class="filters"><input class="input" type="month" data-filter="month" value="' + esc(st.month) + '" aria-label="Month">' + rangeTag(st.month) + '</div>';
     h += '<div class="kpis">' + kpi('Monthly salary', inr(e.monthlySalary), esc([e.empCode, e.joiningDate && 'Joined ' + fmtDate(e.joiningDate)].filter(Boolean).join(' · '))) +
       kpi('+ Expenses · ' + fmtMonth(st.month), inr(s.expenses), plural(s.exp.length, 'entry').replace('entrys', 'entries'), 'good') +

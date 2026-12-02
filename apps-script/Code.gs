@@ -7,7 +7,7 @@
  * the Web App URL in assets/js/config.js.
  */
 
-const API_VERSION = '2026-12-02.8';
+const API_VERSION = '2026-12-02.9';
 const DOCS_FOLDER = 'Urbane Living - Client Documents';
 const MAX_DOC_BYTES = 10 * 1024 * 1024;
 const SPREADSHEET_ID = '1MAtOq_XKFCRWr7cMFMWYiEVXl71C9tokYj2NCeA2pkQ';
@@ -375,6 +375,7 @@ function bootstrapRun_(user) {
     salarySheet: accounts ? salarySheetMonths_() : {},
     tabAdvances: accounts ? settingJson_('tabAdvances', {}) : {},
     tabSkipped: accounts ? settingJson_('tabSkipped', {}) : {},
+    personLedger: (function () { const all = settingJson_('personLedger', {}); if (accounts) return all; const me = linkedEmployee_(user); const id = me && me.id; return id && all[id] ? { [id]: all[id] } : {}; })(),
     salaryLines: accounts ? salaryLines_() : [],
     clientsLite: accounts ? [] : readTable_('Clients').map(function (c) {
       return { id: c.id, name: c.name, clientCode: c.clientCode, phone: c.phone, city: c.city, siteAddress: c.siteAddress, projectType: c.projectType, workScope: c.workScope, status: c.status, estimateRef: c.estimateRef, startDate: c.startDate };
@@ -1699,6 +1700,56 @@ let SALARY_INFO_ = {};
 let SALARY_MONTHS_ = {};
 let TAB_ADVANCES_ = {};
 let TAB_SKIPPED_ = {}; // expense-tab rows that were not counted, per employee, with the reason
+let PERSON_LEDGER_ = {}; // directors / VPs: money given to, paid for, and taken from the company
+
+// People who put money into the company or pay for it (CEO / COO / Director / VP …): their account with the company,
+// from the Day Book (and their own expense tab). gave = money given to the company; paid = paid for the company from
+// their own account / card / pocket; salary = salary earned (Salary Sheet months);
+// took = money the company paid them (imprest, drawings, salary, repayment).
+const LEDGER_TITLES_ = /\b(ceo|coo|cfo|cto|md|director|founder|co-?founder|partner|owner|proprietor|vp|vice president)\b/i;
+function personLedger_(lines, expenseLines) {
+  const out = {};
+  const phones = {};
+  readTable_('Users').forEach(function (u) { const d = String(u.phone || '').replace(/\D/g, '').slice(-10); if (d.length === 10) phones[String(u.name).toLowerCase()] = d; });
+  runEmployees_().filter(function (e) { return LEDGER_TITLES_.test(e.designation || '') && e.status !== 'Inactive'; }).forEach(function (e) {
+    const first = String(e.name).trim().split(/\s+/)[0].toLowerCase();
+    if (first.length < 3) return;
+    const pat = first.replace(/[.*+?^${}()|[\]\\]/g, '').replace(/oo|u/g, '(?:oo|u)');
+    const nums = [String(e.phone || '').replace(/\D/g, '').slice(-10), phones[String(e.name).toLowerCase()] || ''].filter(function (d) { return d.length === 10; });
+    const re = new RegExp('\\b' + pat + '\\b' + (nums.length ? '|' + nums.join('|') : ''), 'i');
+    const list = [];
+    lines.forEach(function (l) {
+      const nar = String(l.narration || ''), rem = String(l.remarks || '');
+      const inNar = re.test(nar), inRem = re.test(rem);
+      if (!inNar && !inRem) return;
+      const amount = Number(l.cr) || Number(l.dr) || 0;
+      if (!amount || !l.date) return;
+      let kind;
+      if (Number(l.cr) > 0) kind = 'gave';
+      else if (inNar && !/payment from credit card/i.test(nar)) kind = 'took';
+      else kind = 'paid';
+      list.push({ date: l.date, kind: kind, amount: amount, text: (nar + (rem ? ' | ' + rem : '')).slice(0, 160), ref: l.ref || '' });
+    });
+    // salary earned, for the months the accountant's Salary Sheet has (paid ones show above as "took")
+    const key = first.replace(/oo/g, 'u');
+    Object.keys(SALARY_MONTHS_ || {}).forEach(function (m) {
+      const sheet = SALARY_MONTHS_[m] || {};
+      const k = Object.keys(sheet).filter(function (x) { return x.replace(/oo/g, 'u') === key; })[0];
+      if (!k) return;
+      const row = sheet[k];
+      const earned = (Number(row.pay) || 0) + (Number(row.advance) || 0) || Number(row.salary) || 0;
+      if (!earned) return;
+      const y = Number(m.slice(0, 4)), mo = Number(m.slice(5, 7));
+      const due = (mo === 12 ? (y + 1) + '-01' : y + '-' + ('0' + (mo + 1)).slice(-2)) + '-10';
+      list.push({ date: due, kind: 'salary', amount: earned, text: 'Salary for ' + monthName_(m) + ' (Salary Sheet)', ref: '' });
+    });
+    (expenseLines || []).filter(function (x) { return x.employeeId === e.id; }).forEach(function (x) {
+      list.push({ date: x.date, kind: 'paid', amount: x.amount, text: (x.desc || 'Expense') + ' (own pocket · "' + x.tab + '" tab)', ref: x.key || '' });
+    });
+    if (list.length) out[e.id] = list.sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; });
+  });
+  return out;
+}
 let DAYBOOK_LINES_ = []; // advances written in each employee's own tab: { 'yyyy-MM': { employeeId: amount } }
 let SYNC_BUDGET_MS_ = 240000; // ~4 of the 6 minutes Google allows per run
 
@@ -2284,10 +2335,17 @@ function expenseTabs_(ss, dayBookTab) {
   const out = [];
   ss.getSheets().forEach(function (sh) {
     const name = sh.getName();
-    if (name === dayBookTab || SCHEMA[name] || EXPENSE_TAB_SKIP.test(name)) return;
+    if (name === dayBookTab || SCHEMA[name]) return;
+    if (EXPENSE_TAB_SKIP.test(name)) {
+      // "<Name> Sir" tabs are skipped, unless the tab is an expense sheet (Dr Amount column), e.g. "Vibhuti Sir"
+      if (!/\bsir\b/i.test(name) || /daily work|details|office exp|salary sheet|day ?book/i.test(name)) return;
+      const top = sh.getLastRow() ? sh.getRange(1, 1, Math.min(6, sh.getLastRow()), Math.min(10, Math.max(sh.getLastColumn(), 1))).getValues() : [];
+      if (!top.some(function (r) { return r.some(function (x) { return /^dr\.? ?amount$/i.test(String(x).trim()); }); })) return;
+    }
     const first = name.trim().split(/\s+/)[0].toLowerCase();
     if (first.length < 3) return;
-    const emp = emps.filter(function (e) { const f = String(e.name).trim().split(/\s+/)[0].toLowerCase(); return f === first || f.replace(/^aa/, 'a') === first.replace(/^aa/, 'a'); })[0];
+    const same = function (a, b) { const n = function (x) { return x.replace(/^aa/, 'a').replace(/oo/g, 'u'); }; return a === b || n(a) === n(b); };
+    const emp = emps.filter(function (e) { return same(String(e.name).trim().split(/\s+/)[0].toLowerCase(), first); })[0];
     if (emp) out.push({ sh: sh, name: name, emp: emp });
   });
   return out;
@@ -2542,6 +2600,7 @@ function syncDayBookRun_(user) {
     SALARY_MONTHS_ = {};
     TAB_ADVANCES_ = {};
     TAB_SKIPPED_ = {};
+    PERSON_LEDGER_ = {};
     DAYBOOK_LINES_ = [];
     const rules = dayBookRules_();
     SALARY_INFO_ = readSalarySheet_(m.ss);
@@ -2603,7 +2662,9 @@ function syncDayBookRun_(user) {
     if (cfg.expenseTabs !== false && !res.more && overBudget()) res.more = true;
     if (cfg.expenseTabs !== false && !res.more) {
       const tabs = {};
-      expenseLines_(m.ss, m.sh ? m.sh.getName() : cfg.tab).forEach(function (l) {
+      const expLines = expenseLines_(m.ss, m.sh ? m.sh.getName() : cfg.tab);
+      try { PERSON_LEDGER_ = personLedger_(DAYBOOK_LINES_, expLines); } catch (e) { PERSON_LEDGER_ = {}; }
+      expLines.forEach(function (l) {
         tabs[l.tab] = (tabs[l.tab] || 0) + 1;
         seen[l.key] = true;
         res.expenses++;
@@ -2639,7 +2700,7 @@ function syncDayBookRun_(user) {
   const after = readSettings_();
   const entries = [['mirror', Object.assign(after.mirror, { lastSync: new Date().toISOString(), lastResult: summary, lastError: '' })]];
   if (Object.keys(SALARY_MONTHS_).length) entries.push(['salarySheet', SALARY_MONTHS_]);
-  if (cfg.expenseTabs !== false && !res.more) entries.push(['tabAdvances', TAB_ADVANCES_], ['tabSkipped', TAB_SKIPPED_]);
+  if (cfg.expenseTabs !== false && !res.more) entries.push(['tabAdvances', TAB_ADVANCES_], ['tabSkipped', TAB_SKIPPED_], ['personLedger', PERSON_LEDGER_]);
   if (res.undoneImport) entries.push(['imports', after.imports.map(function (i) { if (!i.undone && /^DAYBOOK/.test(i.tag)) { i.undone = new Date().toISOString(); i.undoneBy = user.email; } return i; })]);
   writeSettings_(user, entries);
   if (res.added || res.changed || res.removed) audit_(user, 'sync', 'Day Book', '', summary);
