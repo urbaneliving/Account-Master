@@ -488,6 +488,10 @@
         const extra = round2(prev.paid - salaryPart);
         const c = extra <= Math.max(100, salaryPart * 0.02) ? unpaidExp : round2(Math.min(unpaidExp, owed));
         if (c > 0.5) { s.carryIn = c; s.carryFrom = prev.month; s.net = round2(s.net + c); s.balance = round2(s.balance + c); }
+      } else if (prev.paid > 0 && owed < -0.5) {
+        // Paid more than last month's salary (e.g. October salary paid in November in parts, a bit too much):
+        // the extra is an advance on this month's salary.
+        s.overIn = round2(-owed); s.overFrom = prev.month; s.net = round2(s.net - s.overIn); s.balance = round2(s.balance - s.overIn);
       }
     }
     return s;
@@ -497,6 +501,7 @@
     if (month < cycleOf(today())) {
       const next = withCarry(emp, addMonths(month, 1), src, 4);
       if (next.carryIn > 0 && next.carryFrom === month) { s.carryOut = next.carryIn; s.carryTo = next.month; s.balance = round2(s.balance - next.carryIn); }
+      if (next.overIn > 0 && next.overFrom === month) { s.overOut = next.overIn; s.overTo = next.month; s.balance = round2(s.balance + next.overIn); }
     }
     return s;
   }
@@ -893,6 +898,10 @@
         if (def.beforeSave) def.beforeSave(out);
         // The dashboard is where work happens: stop a second copy of the same entry before it is saved.
         const changed = isNew || num(out.amount) !== num(rec.amount) || out.date !== rec.date;
+        if (table === 'SalaryAdvances' && out.salaryMonth && out.date > cycleRange(out.salaryMonth).to && form.dataset.lateOk !== out.date + out.salaryMonth) {
+          form.dataset.lateOk = out.date + out.salaryMonth;
+          throw new Error('Paid on ' + fmtDate(out.date) + ', after the ' + fmtMonth(out.salaryMonth) + ' salary month ended (' + fmtDate(cycleRange(out.salaryMonth).to) + '). Money given then for ' + fmtMonth(out.salaryMonth) + ' is usually its SALARY, not an advance — use “Pay salary” on the ' + fmtMonth(out.salaryMonth) + ' slip (or Bank check). Press Add again to keep it as an advance.');
+        }
         const twins = changed ? findTwins(table, out) : [];
         const sig = JSON.stringify([table, out.amount, out.date, out.employeeId || out.clientId || out.category, out.km]);
         if (twins.length && form.dataset.dupOk !== sig) {
@@ -1593,7 +1602,33 @@
       if (l.add === undefined) l.add = !x.found;
       if (x.found) l.add = false;
     });
+    smartSalaryRemarks(b.lines);
     b.checkedAt = Date.now();
+  }
+
+  // A payment to an employee: last month's salary while that salary is still due, otherwise an advance
+  // on this month (conveyance / expense payments are left as they are). The remark tells the Day Book sync.
+  function smartSalaryRemarks(lines) {
+    const due = {};
+    lines.filter((l) => !l.found && !l.remarkTouched && l.dr && l.goesTo && ['salary', 'advance'].includes(l.goesTo.kind))
+      .sort((p, q) => (p.date < q.date ? -1 : p.date > q.date ? 1 : 0)).forEach((l) => {
+        if (/convey|convay|conve\b|exp\b|expense|travel|petrol|fuel/i.test(l.text + ' ' + (l.remark || ''))) return;
+        const emp = rows('Employees').find((e) => e.name && e.name.toLowerCase() === String(l.goesTo.target || '').toLowerCase());
+        if (!emp) return;
+        // same rule as the Day Book sync: a salary paid up to ~20 days after a month is for that month
+        const d20 = new Date(l.date + 'T00:00:00'); d20.setDate(d20.getDate() - 20);
+        const prev = cycleOf(d20.getFullYear() + '-' + String(d20.getMonth() + 1).padStart(2, '0') + '-' + String(d20.getDate()).padStart(2, '0'));
+        const k = emp.id + '|' + prev;
+        if (!(k in due)) due[k] = Math.max(0, salaryFor(emp, prev).balance);
+        if (due[k] > 0.5) {
+          l.remark = emp.name + ' Salary for ' + fmtMonth(prev);
+          l.goesTo = { kind: 'salary', target: emp.name + ' · ' + fmtMonth(prev) + ' salary (' + inr(due[k]) + ' was due)' };
+          due[k] = round2(due[k] - l.dr);
+        } else {
+          l.remark = emp.name + ' Advance';
+          l.goesTo = { kind: 'advance', target: emp.name + ' · advance on ' + fmtMonth(cycleOf(l.date)) + ' salary' };
+        }
+      });
   }
 
   function viewBank() {
@@ -1823,11 +1858,13 @@
       '<span>+ Expenses (' + s.exp.length + ')</span><span class="num pos">' + inr(s.expenses) + '</span>' +
       (s.carryIn ? '<span>+ Unpaid expenses of ' + esc(fmtMonth(s.carryFrom)) + '</span><span class="num pos">' + inr(s.carryIn) + '</span>' : '') +
       '<span>− Advances (' + s.adv.length + ')</span><span class="num neg">' + inr(s.advances) + '</span>' +
+      (s.overIn ? '<span>− Extra paid with ' + esc(fmtMonth(s.overFrom)) + ' salary</span><span class="num neg">' + inr(s.overIn) + '</span>' : '') +
       (s.deduction ? '<span>− ' + (s.leaveCut ? (s.absentDays ? 'Leave / absent (' + s.absentDays + ' day' + (s.absentDays === 1 ? '' : 's') + ')' : 'Part month (as per Salary Sheet)') : 'Other deduction') + '</span><span class="num neg">' + inr(s.deduction) + '</span>' : '') +
       (s.bonus ? '<span>+ Bonus / incentive</span><span class="num pos">' + inr(s.bonus) + '</span>' : '') +
       '<span class="total">Net payable</span><span class="total num">' + inr(s.net) + '</span>' +
       '<span>Paid' + (s.pay ? ' on ' + esc(fmtDate(s.pay.paidDate)) : '') + '</span><span class="num">' + inr(s.paid) + '</span>' +
       (s.carryOut ? '<span>→ Unpaid expenses moved to ' + esc(fmtMonth(s.carryTo)) + ' salary</span><span class="num">' + inr(s.carryOut) + '</span>' : '') +
+      (s.overOut ? '<span>→ Extra paid, taken from ' + esc(fmtMonth(s.overTo)) + ' salary</span><span class="num">' + inr(s.overOut) + '</span>' : '') +
       (s.pay && Math.abs(s.balance) > 0.009 ? (s.balance < 0 ? '<span>Extra paid this month</span><span class="num">' + inr(-s.balance) + '</span>' : '<span>Balance</span><span class="num neg">' + inr(s.balance) + '</span>') : '') +
       '</div>' + (canWrite() ? '<div style="margin-top:16px"><button class="btn ' + (s.pay ? '' : 'primary') + '" data-act="pay" data-id="' + esc(e.id) + '" data-month="' + month + '">' + icon('pay') + (s.pay ? 'Edit payment' : 'Pay salary') + '</button></div>' : '') +
       '</div></div>';
@@ -2943,11 +2980,13 @@
       '<span>+ Expenses</span><span class="num pos">' + inr(s.expenses) + '</span>' +
       (s.carryIn ? '<span>+ Unpaid expenses of ' + esc(fmtMonth(s.carryFrom)) + '</span><span class="num pos">' + inr(s.carryIn) + '</span>' : '') +
       '<span>− Advances</span><span class="num neg">' + inr(s.advances) + '</span>' +
+      (s.overIn ? '<span>− Extra paid with ' + esc(fmtMonth(s.overFrom)) + ' salary</span><span class="num neg">' + inr(s.overIn) + '</span>' : '') +
       (s.deduction ? '<span>− ' + (s.leaveCut ? (s.absentDays ? 'Leave / absent (' + s.absentDays + ' day' + (s.absentDays === 1 ? '' : 's') + ')' : 'Part month (as per Salary Sheet)') : 'Other deduction') + '</span><span class="num neg">' + inr(s.deduction) + '</span>' : '') +
       (s.bonus ? '<span>+ Bonus / other</span><span class="num pos">' + inr(s.bonus) + '</span>' : '') +
       '<span class="total">Net payable</span><span class="total num">' + inr(s.net) + '</span>' +
       '<span>Paid' + (s.pay ? ' on ' + esc(fmtDate(s.pay.paidDate)) + (s.pay.mode ? ' · ' + esc(s.pay.mode) : '') : '') + '</span><span class="num">' + inr(s.paid) + '</span>' +
       (s.carryOut ? '<span>→ Unpaid expenses moved to ' + esc(fmtMonth(s.carryTo)) + ' salary</span><span class="num">' + inr(s.carryOut) + '</span>' : '') +
+      (s.overOut ? '<span>→ Extra paid, taken from ' + esc(fmtMonth(s.overTo)) + ' salary</span><span class="num">' + inr(s.overOut) + '</span>' : '') +
       '</div>' + (e.bankDetails ? '<p class="small muted" style="margin-bottom:0">Paid to: ' + esc(e.bankDetails) + '</p>' : '') + '</div></div>';
     const hist = [];
     for (let i = 0; i < 12; i++) {
