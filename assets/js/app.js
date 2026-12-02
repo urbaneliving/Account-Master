@@ -891,6 +891,14 @@
         const billFileObj = billInput && billInput.files && billInput.files[0];
         if (billFileObj && billFileObj.size > 10 * 1024 * 1024) throw new Error('The bill file is larger than 10 MB');
         if (def.beforeSave) def.beforeSave(out);
+        // The dashboard is where work happens: stop a second copy of the same entry before it is saved.
+        const changed = isNew || num(out.amount) !== num(rec.amount) || out.date !== rec.date;
+        const twins = changed ? findTwins(table, out) : [];
+        const sig = JSON.stringify([table, out.amount, out.date, out.employeeId || out.clientId || out.category, out.km]);
+        if (twins.length && form.dataset.dupOk !== sig) {
+          form.dataset.dupOk = sig;
+          throw new Error('This looks already entered: ' + twins.slice(0, 3).map((x) => fmtDate(x.date) + ' · ' + inr(x.amount) + (num(x.km) ? ' · ' + x.km + ' km' : '') + (x.notes && /\[daybook\]/.test(x.notes) ? ' (from the sheet)' : '') + (x.fromTo || x.description ? ' · ' + String(x.fromTo || x.description).slice(0, 40) : '')).join(' | ') + ' — if this is a different one, press ' + (isNew ? 'Add' : 'Save') + ' again.');
+        }
         const saved = await saveRecord(table, out);
         if (billFileObj) {
           try {
@@ -906,6 +914,16 @@
     form.addEventListener('input', (e) => { if (e.target.name) { touched.add(e.target.name); refresh(e.target.name); } });
     form.addEventListener('change', (e) => { if (e.target.name) { touched.add(e.target.name); refresh(e.target.name); } });
     refresh('__init');
+  }
+
+  // Records of the same person / client / category with the same amount (and km) within 10 days.
+  const TWIN_KEY = { EmployeeExpenses: 'employeeId', SalaryAdvances: 'employeeId', ClientPayments: 'clientId', ClientWork: 'clientId', OfficeExpenses: 'category' };
+  function findTwins(table, r) {
+    const key = TWIN_KEY[table];
+    if (!key || !r.date || !num(r.amount)) return [];
+    const t0 = new Date(r.date + 'T00:00:00').getTime();
+    return rows(table).filter((x) => x.id !== r.id && x[key] === r[key] && Math.abs(num(x.amount) - num(r.amount)) < 0.5 &&
+      String(num(x.km) || '') === String(num(r.km) || '') && x.date && Math.abs(new Date(x.date + 'T00:00:00').getTime() - t0) <= 10 * 864e5);
   }
 
   async function deleteRecord(table, id) {
