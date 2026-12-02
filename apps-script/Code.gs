@@ -7,7 +7,7 @@
  * the Web App URL in assets/js/config.js.
  */
 
-const API_VERSION = '2026-12-02.5';
+const API_VERSION = '2026-12-02.6';
 const DOCS_FOLDER = 'Urbane Living - Client Documents';
 const MAX_DOC_BYTES = 10 * 1024 * 1024;
 const SPREADSHEET_ID = '1MAtOq_XKFCRWr7cMFMWYiEVXl71C9tokYj2NCeA2pkQ';
@@ -1798,7 +1798,7 @@ function cycleOf_(date) {
 //  - conveyance / travel / fuel is paid in the month it is for → the month of the date
 //  - otherwise salary is paid after the month ends → the month whose cycle ended last
 const MONTH_WORDS_ = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
-function paidForMonth_(date, text) {
+function paidForMonth_(date, text, split) {
   const t = String(text || '').toLowerCase();
   const m = t.match(/\b(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\b/);
   if (m && !/\d{1,2}[-\/ ](jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)/.test(t)) {
@@ -1809,15 +1809,17 @@ function paidForMonth_(date, text) {
     return y + '-' + ('0' + mi).slice(-2);
   }
   if (/convey|convay|conve\b|petrol|fuel|travel|travai/.test(t)) return cycleOf_(date);
+  // "salary adv" = an advance on this month's salary (10th–9th month of the date)
+  if (!split && /\badv/.test(t)) return cycleOf_(date);
+  // Salary is paid the month after: October's salary is paid in November, November's in December.
   return workMonthOf_(date);
 }
 
 // A salary payment is for the month whose cycle ended last (paid on 12 Oct →
 // September; "salary advance" on 5 Nov, near the end of October's cycle → October).
 function workMonthOf_(date) {
-  const d = new Date(String(date).slice(0, 10) + 'T00:00:00');
-  d.setDate(d.getDate() - 20);
-  return cycleOf_(Utilities.formatDate(d, TZ, 'yyyy-MM-dd'));
+  const y = Number(String(date).slice(0, 4)), m = Number(String(date).slice(5, 7));
+  return m === 1 ? (y - 1) + '-12' : y + '-' + ('0' + (m - 1)).slice(-2);
 }
 
 function salaryMonthOf_(date, cutoff) {
@@ -1862,14 +1864,14 @@ function classifyLine_(line, rules) {
     if (dir === 'in') return Object.assign(base, { kind: 'ignore', why: 'Money in from an employee' });
     let k = rule.action === 'staff' ? null : rule.action;
     if (!k) k = /salary\s*adv|adv(ance)?\.?\s*salary/.test(both) ? 'salary' : /advance|adv\b|imprest/.test(both) ? 'advance' : /salary|salry|full and final|conveyance|kkbk/.test(both) ? 'salary' : rule.fallback;
-    const monthFor = function (kind) { return kind === 'advance' ? cycleOf_(line.date) : paidForMonth_(line.date, both); };
+    const monthFor = function (kind, split) { return kind === 'advance' ? cycleOf_(line.date) : paidForMonth_(line.date, both, split); };
     const out = Object.assign(base, { kind: k, employee: rule.target, salaryMonth: monthFor(k) });
     const num = function (x) { return Number(String(x).replace(/,/g, '')) || 0; };
     // "Saban Jha ( Salary - 500, Advance - 1000 )": one payment, two parts
     const sm = both.match(/salary\s*[-:=]?\s*(?:rs\.?|₹)?\s*(\d[\d,]*)/), am = both.match(/adv(?:ance)?\s*[-:=]?\s*(?:rs\.?|₹)?\s*(\d[\d,]*)/);
     if (sm && am && num(sm[1]) > 0 && num(am[1]) > 0 && Math.abs(num(sm[1]) + num(am[1]) - amount) < 1) {
       out.parts = [
-        { kind: 'salary', employee: rule.target, amount: num(sm[1]), salaryMonth: monthFor('salary') },
+        { kind: 'salary', employee: rule.target, amount: num(sm[1]), salaryMonth: monthFor('salary', true) },
         { kind: 'advance', employee: rule.target, amount: num(am[1]), salaryMonth: monthFor('advance') },
       ];
       return out;
@@ -1892,10 +1894,10 @@ function classifyLine_(line, rules) {
         const parts = [];
         people.slice(1).forEach(function (pp) {
           const sal = knownSalary_(pp.target);
-          if (sal > 0 && sal < left) { parts.push({ kind: 'salary', employee: pp.target, amount: sal, salaryMonth: monthFor('salary') }); left -= sal; }
+          if (sal > 0 && sal < left) { parts.push({ kind: 'salary', employee: pp.target, amount: sal, salaryMonth: monthFor('salary', true) }); left -= sal; }
         });
         if (parts.length) {
-          out.parts = [{ kind: 'salary', employee: people[0].target, amount: left, salaryMonth: monthFor('salary') }].concat(parts);
+          out.parts = [{ kind: 'salary', employee: people[0].target, amount: left, salaryMonth: monthFor('salary', true) }].concat(parts);
           out.employee = people[0].target;
         }
       }
@@ -2384,7 +2386,7 @@ function parseExpenseTab_(tab, defaultRate) {
       line.date = date;
       line.row = ri + 1;
       line.table = table;
-      line.salaryMonth = cycleOf_(date); // 11th–10th salary month
+      line.salaryMonth = cycleOf_(date); // 10th–9th salary month
       lines.push(line);
     }
   });
@@ -2645,7 +2647,7 @@ function syncDayBookRun_(user) {
   return Object.assign(res, { summary: summary });
 }
 
-// An expense or advance always counts in the salary month (11th–10th) of its date.
+// An expense or advance always counts in the salary month (10th–9th) of its date.
 // Entries saved earlier with another month are put right (one write per tab).
 function fixMonths_() {
   let n = 0;

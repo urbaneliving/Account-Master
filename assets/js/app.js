@@ -1088,7 +1088,7 @@
   }
 
   // The dashboard needs the Apps Script code from this same release.
-  const NEEDED_API = '2026-12-02.5';
+  const NEEDED_API = '2026-12-02.6';
   function backendNotice() {
     if (DEMO || !S.user || !canWrite()) return '';
     const v = S.apiVersion || 'old';
@@ -1615,9 +1615,8 @@
         if (/convey|convay|conve\b|exp\b|expense|travel|petrol|fuel/i.test(l.text + ' ' + (l.remark || ''))) return;
         const emp = rows('Employees').find((e) => e.name && e.name.toLowerCase() === String(l.goesTo.target || '').toLowerCase());
         if (!emp) return;
-        // same rule as the Day Book sync: a salary paid up to ~20 days after a month is for that month
-        const d20 = new Date(l.date + 'T00:00:00'); d20.setDate(d20.getDate() - 20);
-        const prev = cycleOf(d20.getFullYear() + '-' + String(d20.getMonth() + 1).padStart(2, '0') + '-' + String(d20.getDate()).padStart(2, '0'));
+        // same rule as the Day Book sync: salary is paid the month after (October's in November)
+        const prev = addMonths(l.date.slice(0, 7), -1);
         const k = emp.id + '|' + prev;
         if (!(k in due)) due[k] = Math.max(0, salaryFor(emp, prev).balance);
         if (due[k] > 0.5) {
