@@ -619,6 +619,7 @@
     S.apiVersion = r.apiVersion || '';
     S.salarySheet = r.salarySheet || {};
     S.tabAdvances = r.tabAdvances || {};
+    S.tabSkipped = r.tabSkipped || {};
     S.salaryLines = r.salaryLines || [];
     if (!ACCOUNTS_ROLES.includes(r.user.role)) S.data = Object.assign({}, S.data || {}, { Clients: r.clientsLite || [] }); // names only, no amounts
     S.approver = !!r.approver;
@@ -1060,7 +1061,7 @@
   }
 
   // The dashboard needs the Apps Script code from this same release.
-  const NEEDED_API = '2026-12-02.3';
+  const NEEDED_API = '2026-12-02.4';
   function backendNotice() {
     if (DEMO || !S.user || !canWrite()) return '';
     const v = S.apiVersion || 'old';
@@ -1818,6 +1819,12 @@
 
     h += paymentsTable('emp-pays', (S.salaryLines || []).filter((x) => x.employeeId === e.id), month);
     h += '<h2 style="margin:8px 0 10px">Expenses · ' + esc(fmtMonth(month)) + '</h2>';
+    // rows of the employee's expense tab that were NOT counted — so nothing is missed quietly
+    const skipped = ((S.tabSkipped || {})[e.id] || []).filter((x) => !x.date || cycleOf(x.date) === month || cycleOf(x.date) === addMonths(month, -1));
+    if (skipped.length) {
+      h += '<div class="notice" style="margin:0 0 12px"><b>⚠ ' + skipped.length + ' line' + (skipped.length > 1 ? 's' : '') + ' in the sheet ' + (skipped.length > 1 ? 'are' : 'is') + ' not counted (' + inr(sum(skipped, 'amount')) + ')</b> — correct ' + (skipped.length > 1 ? 'them' : 'it') + ' in the sheet and press Sync:<ul style="margin:6px 0 0;padding-left:18px">' +
+        skipped.map((x) => '<li>“' + esc(x.tab) + '” row ' + x.row + (x.date ? ' · ' + esc(fmtDate(x.date)) : '') + ' · ' + esc(x.text) + ' · <b>' + inr(x.amount) + '</b><div class="cell-sub">' + esc(x.reason) + '</div></li>').join('') + '</ul></div>';
+    }
     h += '<div class="card" style="margin-bottom:16px">' + dataTable('emp-exp', [
       { k: 'date', l: 'Date', f: (r) => esc(fmtDate(r.date)) },
       { k: 'expenseType', l: 'Expense', primary: true, f: (r) => '<b>' + esc(r.expenseType) + '</b><div class="cell-sub">' + esc([r.fromTo, r.clientId && clientName(r.clientId), r.notes].filter(Boolean).join(' · ')) + '</div>' },

@@ -7,7 +7,7 @@
  * the Web App URL in assets/js/config.js.
  */
 
-const API_VERSION = '2026-12-02.3';
+const API_VERSION = '2026-12-02.4';
 const DOCS_FOLDER = 'Urbane Living - Client Documents';
 const MAX_DOC_BYTES = 10 * 1024 * 1024;
 const SPREADSHEET_ID = '1MAtOq_XKFCRWr7cMFMWYiEVXl71C9tokYj2NCeA2pkQ';
@@ -374,6 +374,7 @@ function bootstrapRun_(user) {
     autoSync: WRITE_ROLES.indexOf(user.role) >= 0 ? ensureAutoSync_() : false,
     salarySheet: accounts ? salarySheetMonths_() : {},
     tabAdvances: accounts ? settingJson_('tabAdvances', {}) : {},
+    tabSkipped: accounts ? settingJson_('tabSkipped', {}) : {},
     salaryLines: accounts ? salaryLines_() : [],
     clientsLite: accounts ? [] : readTable_('Clients').map(function (c) {
       return { id: c.id, name: c.name, clientCode: c.clientCode, phone: c.phone, city: c.city, siteAddress: c.siteAddress, projectType: c.projectType, workScope: c.workScope, status: c.status, estimateRef: c.estimateRef, startDate: c.startDate };
@@ -1676,6 +1677,7 @@ const DAYBOOK_TAG = '[daybook]';
 let SALARY_INFO_ = {};
 let SALARY_MONTHS_ = {};
 let TAB_ADVANCES_ = {};
+let TAB_SKIPPED_ = {}; // expense-tab rows that were not counted, per employee, with the reason
 let DAYBOOK_LINES_ = []; // advances written in each employee's own tab: { 'yyyy-MM': { employeeId: amount } }
 let SYNC_BUDGET_MS_ = 240000; // ~4 of the 6 minutes Google allows per run
 
@@ -2292,6 +2294,18 @@ function parseExpenseTab_(tab, defaultRate) {
   const lastDate = {};
   const tabAdv = [];
   lines.advances = tabAdv;
+  const used = {};
+  const skipped = [];
+  lines.skipped = skipped;
+  const day = 86400000;
+  const ms = function (x) { return new Date(x + 'T00:00:00').getTime(); };
+  // A wrong year typed in the sheet (e.g. 05-11-2025 in the Nov 2026 list) → the year of the dates around it.
+  const fixYear = function (date) {
+    if (!anchor || Math.abs(ms(date) - ms(anchor)) < 200 * day) return date;
+    const y = Number(anchor.slice(0, 4));
+    const best = [y - 1, y, y + 1].map(function (yy) { return yy + date.slice(4); }).sort(function (p, q) { return Math.abs(ms(p) - ms(anchor)) - Math.abs(ms(q) - ms(anchor)); })[0];
+    return Math.abs(ms(best) - ms(anchor)) < 60 * day ? best : date;
+  };
   v.forEach(function (row, ri) {
     row.forEach(function (x, ci) { if (String(x).trim().toLowerCase() === 'date') { tableAt[ci] = ri; delete lastDate[ci]; } });
     if (row.some(function (x) { return APP_MARK_.test(String(x).trim()); })) return; // written by the dashboard (already a record)
@@ -2301,6 +2315,8 @@ function parseExpenseTab_(tab, defaultRate) {
       if (!date && String(row[c]).trim() === '' && tableAt[c] !== undefined && tableAt[c] < ri && lastDate[c] &&
         isText_(row[c + 1]) && !/total|balance|^paid$/i.test(String(row[c + 1])) && (cellNum_(row[c + 2]) > 0 || cellNum_(row[c + 3]) > 0)) date = lastDate[c];
       if (!date) continue;
+      const typed = date;
+      date = fixYear(date);
       lastDate[c] = date;
       const startCol = c;
       const a = row[c + 1], b = row[c + 2], d = row[c + 3], e = row[c + 4];
@@ -2318,10 +2334,12 @@ function parseExpenseTab_(tab, defaultRate) {
         } else {
           // CR only = money given to the employee (an advance if it says so)
           if (/advance|\badv\b/i.test(text) && cellNum_(d) > 0) tabAdv.push({ date: date, amount: cellNum_(d) });
+          else if (cellNum_(d) > 0 && !/paid|received|salary|total|imprest|cash|payment|balance|given/i.test(text)) skipped.push({ row: ri + 1, date: date, text: text, amount: cellNum_(d), reason: 'Amount is in the Cr column (money given to the employee), so it is not counted as an expense' });
+          used[ri] = true;
           c += 3; continue;
         }
         if (/advance|\badv\b/i.test(text) && !/salary paid/i.test(text)) tabAdv.push({ date: date, amount: line.amount });
-        if (/advance|\badv\b|salary|total|imprest|^paid$|^done$/i.test(text)) continue;
+        if (/advance|\badv\b|salary|total|imprest|^paid$|^done$/i.test(text)) { used[ri] = true; continue; }
       } else if (cellNum_(a)) {
         const km = cellNum_(a);
         const rate = cellNum_(b) && cellNum_(b) <= 20 ? cellNum_(b) : defaultRate;
@@ -2335,13 +2353,29 @@ function parseExpenseTab_(tab, defaultRate) {
       // summary next to the expense list) is counted once.
       const dupKey = date + '|' + line.amount + '|' + (line.km || '');
       const table = startCol + ':' + (tableAt[startCol] === undefined ? '-' : tableAt[startCol]);
-      if (seenAt[dupKey] !== undefined && seenAt[dupKey] !== table) continue;
+      used[ri] = true;
+      if (seenAt[dupKey] !== undefined && seenAt[dupKey] !== table) {
+        skipped.push({ row: ri + 1, date: date, text: line.desc, amount: line.amount, reason: 'Same date and amount as a line in the other table of this tab, so it is counted once. If these are two different expenses, change one of them a little (e.g. the date).' });
+        continue;
+      }
       seenAt[dupKey] = table;
+      if (typed !== date) line.desc += ' (year in sheet ' + typed.slice(0, 4) + ')';
       line.date = date;
+      line.row = ri + 1;
       line.table = table;
       line.salaryMonth = cycleOf_(date); // 11th–10th salary month
       lines.push(line);
     }
+  });
+  // Rows with words and an amount that no rule above understood (no date, odd format…).
+  const firstHead = Math.min.apply(null, Object.keys(tableAt).map(function (k) { return tableAt[k]; }).concat([1e9]));
+  v.forEach(function (row, ri) {
+    if (used[ri] || ri <= firstHead) return;
+    if (row.some(function (x) { return APP_MARK_.test(String(x).trim()); })) return;
+    const text = row.filter(function (x) { return isText_(x); }).map(function (x) { return String(x).trim(); }).join(' ');
+    const amt = row.map(cellNum_).filter(function (n) { return n > 0; })[0];
+    if (!text || !amt || /total|balance|advance|\badv\b|salary|imprest|particulars|^date|paid|received|km|rate|amount/i.test(text)) return;
+    skipped.push({ row: ri + 1, date: '', text: text, amount: amt, reason: 'No date the dashboard can read on this row' });
   });
   return lines;
 }
@@ -2409,6 +2443,9 @@ function expenseLines_(ss, dayBookTab) {
     const seen = {};
     const parsed = parseExpenseTab_(t, rate);
     fixTabDatesFromDayBook_(parsed, t.emp.name);
+    if (parsed.skipped && parsed.skipped.length) {
+      TAB_SKIPPED_[t.emp.id] = (TAB_SKIPPED_[t.emp.id] || []).concat(parsed.skipped.map(function (x) { return Object.assign({ tab: t.name }, x); })).slice(0, 50);
+    }
     (parsed.advances || []).forEach(function (a) {
       const m = cycleOf_(a.date);
       const o = TAB_ADVANCES_[m] = TAB_ADVANCES_[m] || {};
@@ -2482,6 +2519,7 @@ function syncDayBookRun_(user) {
     });
     SALARY_MONTHS_ = {};
     TAB_ADVANCES_ = {};
+    TAB_SKIPPED_ = {};
     DAYBOOK_LINES_ = [];
     const rules = dayBookRules_();
     SALARY_INFO_ = readSalarySheet_(m.ss);
@@ -2579,7 +2617,7 @@ function syncDayBookRun_(user) {
   const after = readSettings_();
   const entries = [['mirror', Object.assign(after.mirror, { lastSync: new Date().toISOString(), lastResult: summary, lastError: '' })]];
   if (Object.keys(SALARY_MONTHS_).length) entries.push(['salarySheet', SALARY_MONTHS_]);
-  if (cfg.expenseTabs !== false && !res.more) entries.push(['tabAdvances', TAB_ADVANCES_]);
+  if (cfg.expenseTabs !== false && !res.more) entries.push(['tabAdvances', TAB_ADVANCES_], ['tabSkipped', TAB_SKIPPED_]);
   if (res.undoneImport) entries.push(['imports', after.imports.map(function (i) { if (!i.undone && /^DAYBOOK/.test(i.tag)) { i.undone = new Date().toISOString(); i.undoneBy = user.email; } return i; })]);
   writeSettings_(user, entries);
   if (res.added || res.changed || res.removed) audit_(user, 'sync', 'Day Book', '', summary);
