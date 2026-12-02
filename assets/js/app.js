@@ -443,7 +443,10 @@
     const pay = src.pays.find((x) => x.salaryMonth === month);
     const key = String(emp.name || '').trim().split(/\s+/)[0].toLowerCase();
     const sheet = ((src.sheet || {})[month] || {})[key] || null;
-    const base = sheet ? num(sheet.salary) : pay && num(pay.baseSalary) ? num(pay.baseSalary) : num(emp.monthlySalary);
+    // The accountant's Salary Sheet of this month lists everyone paid that month: not on it (and no payment) = no salary
+    const monthSheet = (src.sheet || {})[month];
+    const offSheet = !sheet && !pay && monthSheet && Object.keys(monthSheet).length >= 3;
+    const base = offSheet ? 0 : sheet ? num(sheet.salary) : pay && num(pay.baseSalary) ? num(pay.baseSalary) : num(emp.monthlySalary);
     const leaveDays = leaveDaysIn(src.leaves, month);
     const sheetAbsent = sheet ? num(sheet.absent) : 0;
     const absentDays = Math.max(sheetAbsent, leaveDays);
@@ -458,7 +461,7 @@
     const bonus = pay ? num(pay.bonus) : 0;
     const net = round2(base + expenses - advances - deduction + bonus);
     const paid = pay ? num(pay.paidAmount) : 0;
-    return { emp, month, exp, adv, pay, base, expenses, advances, deduction, leaveDays, absentDays, leaveCut: manual ? 0 : leaveCut, fromSheet: !!sheet, bonus, net, paid, balance: round2(net - paid) };
+    return { emp, month, exp, adv, pay, base, offSheet, expenses, advances, deduction, leaveDays, absentDays, leaveCut: manual ? 0 : leaveCut, fromSheet: !!sheet, bonus, net, paid, balance: round2(net - paid) };
   }
   // Month-wise: the salary month is always the month of the date. When the form
   // is opened from a past month's page, the date starts in that month.
@@ -1089,7 +1092,7 @@
   }
 
   // The dashboard needs the Apps Script code from this same release.
-  const NEEDED_API = '2026-12-02.7';
+  const NEEDED_API = '2026-12-02.8';
   function backendNotice() {
     if (DEMO || !S.user || !canWrite()) return '';
     const v = S.apiVersion || 'old';
@@ -1860,7 +1863,7 @@
 
     const status = slipStatus(s);
     h += '<div class="two-col"><div class="card"><div class="card-head"><h2>Salary slip · ' + esc(fmtMonth(month)) + ' <span class="small muted">(' + esc(cycleLabel(month)) + ')</span></h2>' + statusBadge(status) + '</div><div class="card-body"><div class="breakdown">' +
-      '<span>Base salary</span><span class="num">' + inr(s.base) + '</span>' +
+      '<span>Base salary' + (s.offSheet ? ' <span class="small muted">(not on the ' + esc(fmtMonth(month)) + ' Salary Sheet)</span>' : '') + '</span><span class="num">' + inr(s.base) + '</span>' +
       '<span>+ Expenses (' + s.exp.length + ')</span><span class="num pos">' + inr(s.expenses) + '</span>' +
       (s.carryIn ? '<span>+ Unpaid expenses of ' + esc(fmtMonth(s.carryFrom)) + '</span><span class="num pos">' + inr(s.carryIn) + '</span>' : '') +
       '<span>− Advances (' + s.adv.length + ')</span><span class="num neg">' + inr(s.advances) + '</span>' +

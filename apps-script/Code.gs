@@ -7,7 +7,7 @@
  * the Web App URL in assets/js/config.js.
  */
 
-const API_VERSION = '2026-12-02.7';
+const API_VERSION = '2026-12-02.8';
 const DOCS_FOLDER = 'Urbane Living - Client Documents';
 const MAX_DOC_BYTES = 10 * 1024 * 1024;
 const SPREADSHEET_ID = '1MAtOq_XKFCRWr7cMFMWYiEVXl71C9tokYj2NCeA2pkQ';
@@ -1808,10 +1808,9 @@ function paidForMonth_(date, text, split) {
     if (mi > dm + 1) y--; // "dec" paid in January = last year's December
     return y + '-' + ('0' + mi).slice(-2);
   }
-  if (/convey|convay|conve\b|petrol|fuel|travel|travai/.test(t)) return cycleOf_(date);
   // "salary adv" = an advance on this month's salary (10th–9th month of the date)
-  if (!split && /\badv/.test(t)) return cycleOf_(date);
-  // Salary is paid the month after: October's salary is paid in November, November's in December.
+  if (!split && /\badv/.test(t) && !/convey|convay|conve\b|expense|\bexp\b|petrol|fuel|travel|travai/.test(t)) return cycleOf_(date);
+  // Salary, conveyance and expenses are paid the month after: October's in November, November's in December.
   return workMonthOf_(date);
 }
 
