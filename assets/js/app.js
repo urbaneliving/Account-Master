@@ -1865,7 +1865,9 @@
       (s.carryOut ? '<span>→ Unpaid expenses moved to ' + esc(fmtMonth(s.carryTo)) + ' salary</span><span class="num">' + inr(s.carryOut) + '</span>' : '') +
       (s.overOut ? '<span>→ Extra paid, taken from ' + esc(fmtMonth(s.overTo)) + ' salary</span><span class="num">' + inr(s.overOut) + '</span>' : '') +
       (s.pay && Math.abs(s.balance) > 0.009 ? (s.balance < 0 ? '<span>Extra paid this month</span><span class="num">' + inr(-s.balance) + '</span>' : '<span>Balance</span><span class="num neg">' + inr(s.balance) + '</span>') : '') +
-      '</div>' + (canWrite() ? '<div style="margin-top:16px"><button class="btn ' + (s.pay ? '' : 'primary') + '" data-act="pay" data-id="' + esc(e.id) + '" data-month="' + month + '">' + icon('pay') + (s.pay ? 'Edit payment' : 'Pay salary') + '</button></div>' : '') +
+      '</div>' + (canWrite() ? '<div style="margin-top:16px"><button class="btn ' + (s.pay ? '' : 'primary') + '" data-act="pay" data-id="' + esc(e.id) + '" data-month="' + month + '">' + icon('pay') + (s.pay ? 'Edit payment' : 'Pay salary') + '</button>' +
+        // a payment typed in the dashboard (not from the Day Book) can be removed here
+        (s.pay && !/\[daybook\]/.test(s.pay.notes || '') ? ' <button class="btn danger" data-act="del" data-t="SalaryPayments" data-id="' + esc(s.pay.id) + '" title="Remove this payment entry (typed in the dashboard)">' + icon('trash') + 'Delete payment</button>' : '') + '</div>' : '') +
       '</div></div>';
 
     const hist = [];
