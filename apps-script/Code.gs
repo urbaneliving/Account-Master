@@ -7,7 +7,7 @@
  * the Web App URL in assets/js/config.js.
  */
 
-const API_VERSION = '2026-12-01.7';
+const API_VERSION = '2026-12-02.1';
 const DOCS_FOLDER = 'Urbane Living - Client Documents';
 const MAX_DOC_BYTES = 10 * 1024 * 1024;
 const SPREADSHEET_ID = '1MAtOq_XKFCRWr7cMFMWYiEVXl71C9tokYj2NCeA2pkQ';
@@ -23,7 +23,6 @@ const TZ = 'Asia/Kolkata';
 // the execution log and must change it on first login.
 const SEED_USERS = [
   { name: 'Digvijay Jha', designation: 'CEO', email: 'digvijay@urbaneliving.in', role: 'Admin' },
-  { name: 'Abhishek Mishra', designation: 'COO', email: 'abhishek@urbaneliving.in', role: 'Admin' },
   { name: 'Prem Jha', designation: 'Account Executive', email: 'accounts@urbaneliving.in', role: 'Accountant' },
   { name: 'Saban Jha', designation: 'IT Manager', email: 'it@urbaneliving.in', role: 'Admin' },
 ];
@@ -124,12 +123,13 @@ const DEFAULT_SETTINGS = {
   mirror: { enabled: true, spreadsheetId: '', tab: 'Day Book', readEnabled: true, expenseTabs: true, lastSync: '', lastResult: '' },
   dayBookRules: null,
   leaveApprovers: [
-    { email: 'abhishek@urbaneliving.in', scope: 'all' }, { email: 'digvijay@urbaneliving.in', scope: 'all' },
+    // every Admin also approves all requests (see canApproveLeave_)
+    { email: 'digvijay@urbaneliving.in', scope: 'all' },
     { email: 'it@urbaneliving.in', scope: 'all' }, { email: 'vibhooti@urbaneliving.in', scope: 'sales' },
   ],
   notifications: {
     email: true,
-    managers: ['abhishek@urbaneliving.in', 'digvijay@urbaneliving.in'],
+    managers: [], // empty = every active Admin
     events: { late: true, leaveRequest: true, leaveDecision: true, salaryPaid: true, advance: true, expense: true, clientPayment: true, estimateApproved: true, approval: true },
   },
   lists: {
@@ -1239,7 +1239,7 @@ function estimateStatus_(user, estimateNo, status) {
   if (status === 'Rejected') notify_('approval', [estimateOwner_(rows, estimateNo)], 'Estimate rejected · ' + estimateNo, '<p>Estimate <b>' + esc_(estimateNo) + '</b> was marked <b>Rejected</b> by ' + esc_(user.name) + '.</p>');
   if (status === 'Approved') {
     const latest = readTable_('Estimates').filter(function (r) { return r.estimateNo === estimateNo; }).sort(function (a, b) { return Number(b.version) - Number(a.version); })[0];
-    notify_('estimateApproved', readSettings_().notifications.managers.concat([estimateOwner_(rows, estimateNo)]), 'Estimate approved · ' + estimateNo + ' · ' + latest.clientName,
+    notify_('estimateApproved', managers_().concat([estimateOwner_(rows, estimateNo)]), 'Estimate approved · ' + estimateNo + ' · ' + latest.clientName,
       '<p>Estimate <b>' + esc_(estimateNo) + '</b> for <b>' + esc_(latest.clientName) + '</b> (' + inr_(latest.grandTotal) + ') was marked <b>Approved</b> by ' + esc_(user.name) + '.</p>');
   }
   audit_(user, 'update', 'Estimates', estimateNo, 'Status ' + status);
@@ -2807,7 +2807,7 @@ function notifyRecord_(table, r, updated) {
       '<p>Hello ' + esc_(employeeName_(r.employeeId)) + ',</p><p>An advance of <b>' + inr_(r.amount) + '</b> given on ' + esc_(r.date) + ' has been recorded. It will be deducted from your salary for <b>' + esc_(r.salaryMonth) + '</b>.</p>');
   } else if (table === 'ClientPayments') {
     const c = readTable_('Clients').filter(function (x) { return x.id === r.clientId; })[0] || {};
-    notify_('clientPayment', readSettings_().notifications.managers, 'Payment received · ' + inr_(r.amount) + ' · ' + (c.name || ''),
+    notify_('clientPayment', managers_(), 'Payment received · ' + inr_(r.amount) + ' · ' + (c.name || ''),
       '<p><b>' + inr_(r.amount) + '</b> received from <b>' + esc_(c.name || '') + '</b> on ' + esc_(r.date) + (r.mode ? ' (' + esc_(r.mode) + ')' : '') + '.</p>');
   }
 }
@@ -2877,8 +2877,20 @@ function approverEmails_(except) {
 }
 const APPROVAL_KINDS = ['Approved design', 'Estimate'];
 
+// Every active Admin (the owners) — used where no list is set in Settings.
+function adminEmails_(except) {
+  const ex = String(except || '').toLowerCase();
+  return readTable_('Users').filter(function (u) { return u.status === 'Active' && u.role === 'Admin'; })
+    .map(function (u) { return String(u.email).toLowerCase(); }).filter(function (x) { return x && x !== ex; });
+}
+function managers_() {
+  const m = readSettings_().notifications.managers || [];
+  return m.length ? m : adminEmails_();
+}
+
 function canApproveLeave_(user, req) {
   if (String(req.email).toLowerCase() === String(user.email).toLowerCase()) return false;
+  if (user.role === 'Admin') return true; // Admins approve every request
   const me = String(user.email).toLowerCase();
   return readSettings_().leaveApprovers.some(function (a) {
     return a.email === me && (a.scope === 'all' || /sales/i.test(String(req.designation || '')));
@@ -2920,7 +2932,8 @@ function leaveSubmit_(user, rec) {
   };
   appendObj_('LeaveRequests', o);
   audit_(user, 'create', 'LeaveRequests', o.id, type + ' ' + from + ' → ' + to);
-  const approvers = readSettings_().leaveApprovers.filter(function (a) { return a.email !== String(user.email).toLowerCase() && (a.scope === 'all' || /sales/i.test(o.designation)); }).map(function (a) { return a.email; });
+  const approvers = readSettings_().leaveApprovers.filter(function (a) { return a.email !== String(user.email).toLowerCase() && (a.scope === 'all' || /sales/i.test(o.designation)); }).map(function (a) { return a.email; })
+    .concat(adminEmails_(user.email)).filter(function (x, i, arr) { return arr.indexOf(x) === i; });
   notify_('leaveRequest', approvers, 'Leave request · ' + user.name + ' · ' + from + (to !== from ? ' to ' + to : ''),
     '<p><b>' + esc_(user.name) + '</b> (' + esc_(o.designation) + ') has asked for <b>' + esc_(type) + '</b>: ' + from + (to !== from ? ' to ' + to : '') + ' (' + o.days + ' day' + (o.days === 1 ? '' : 's') + ').</p>' +
     '<p>Reason: ' + esc_(reason) + '</p><p>Open the dashboard → Attendance → Leave to approve or reject.</p>');

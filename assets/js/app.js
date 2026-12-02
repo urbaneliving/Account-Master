@@ -1053,7 +1053,7 @@
   }
 
   // The dashboard needs the Apps Script code from this same release.
-  const NEEDED_API = '2026-12-01.7';
+  const NEEDED_API = '2026-12-02.1';
   function backendNotice() {
     if (DEMO || !S.user || !canWrite()) return '';
     const v = S.apiVersion || 'old';
@@ -4132,7 +4132,6 @@
     const KEY = 'am_demo_db';
     const SEED_USERS = [
       ['Digvijay Jha', 'CEO', 'digvijay@urbaneliving.in', 'Admin'],
-      ['Abhishek Mishra', 'COO', 'abhishek@urbaneliving.in', 'Admin'],
       ['Prem Jha', 'Account Executive', 'accounts@urbaneliving.in', 'Accountant'],
       ['Saban Jha', 'IT Manager', 'it@urbaneliving.in', 'Admin'],
     ];
