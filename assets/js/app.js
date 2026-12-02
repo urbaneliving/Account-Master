@@ -1061,7 +1061,7 @@
   }
 
   // The dashboard needs the Apps Script code from this same release.
-  const NEEDED_API = '2026-12-02.4';
+  const NEEDED_API = '2026-12-02.5';
   function backendNotice() {
     if (DEMO || !S.user || !canWrite()) return '';
     const v = S.apiVersion || 'old';
@@ -1528,8 +1528,17 @@
     const lines = [];
     anchors.forEach((a, k) => {
       const cell = rowsOf[k].sort((p, q) => q.y - p.y || p.x - q.x);
-      const dateTxt = cell.filter((it) => cx(it) < dateRight).map((it) => it.s).join('').replace(/\s+/g, '');
-      const dm = dateTxt.match(/(\d{1,2})-?([A-Za-z]{3})-?(\d{4}|\d{2})/);
+      // The Date cell can wrap ("04-NOV-" / "2026") and sit next to the Value date ("04-NOV-26"):
+      // read it column by column, and prefer a full 4-digit year.
+      const dItems = cell.filter((it) => cx(it) < dateRight).sort((p, q) => p.x - q.x || q.y - p.y);
+      const texts = dItems.map((it) => {
+        let t = it.s.replace(/\s+/g, '');
+        if (/-$/.test(t)) { const below = dItems.find((o) => o !== it && Math.abs(o.x - it.x) < 30 && o.y < it.y && /^\d{2,4}$/.test(o.s.trim())); if (below) t += below.s.trim(); }
+        return t;
+      });
+      const dm = texts.reduce((m, t) => m || t.match(/^(\d{1,2})-?([A-Za-z]{3})-?(\d{4})$/), null) ||
+        texts.reduce((m, t) => m || t.match(/^(\d{1,2})-?([A-Za-z]{3})-?(\d{2})$/), null) ||
+        cell.filter((it) => cx(it) < dateRight).map((it) => it.s).join('').replace(/\s+/g, '').match(/(\d{1,2})-?([A-Za-z]{3})-?(\d{4}|\d{2})/);
       if (!dm || !MON[dm[2].toUpperCase()]) return;
       const yr = dm[3].length === 2 ? '20' + dm[3] : dm[3];
       const date = yr + '-' + String(MON[dm[2].toUpperCase()]).padStart(2, '0') + '-' + dm[1].padStart(2, '0');
@@ -1819,6 +1828,20 @@
 
     h += paymentsTable('emp-pays', (S.salaryLines || []).filter((x) => x.employeeId === e.id), month);
     h += '<h2 style="margin:8px 0 10px">Expenses · ' + esc(fmtMonth(month)) + '</h2>';
+    // The same trip typed in the dashboard AND written in the employee's sheet tab (dates often differ a little)
+    const allExp = rows('EmployeeExpenses').filter((x) => x.employeeId === e.id);
+    const fromTab = allExp.filter((x) => /\[daybook\]/.test(x.notes || ''));
+    const typed = allExp.filter((x) => !/\[daybook\]/.test(x.notes || ''));
+    const dayGap = (p, q) => Math.abs(new Date(p + 'T00:00:00') - new Date(q + 'T00:00:00')) / 864e5;
+    const dups = [];
+    typed.forEach((t) => {
+      const twin = fromTab.find((x) => num(x.amount) === num(t.amount) && String(num(x.km) || '') === String(num(t.km) || '') && dayGap(x.date, t.date) <= 10 && !dups.some((d) => d[1] === x));
+      if (twin && [t.salaryMonth, twin.salaryMonth].includes(month)) dups.push([t, twin]);
+    });
+    if (dups.length) {
+      h += '<div class="notice" style="margin:0 0 12px"><b>⚠ Maybe entered twice: ' + inr(sum(dups.map((d) => d[0]), 'amount')) + '</b> — each of these is in the employee’s sheet tab and was also typed in the dashboard. If it is the same trip, delete one copy.<ul style="margin:6px 0 0;padding-left:18px">' +
+        dups.map((d) => '<li>' + inr(d[0].amount) + (num(d[0].km) ? ' · ' + d[0].km + ' km' : '') + ' — typed on dashboard: ' + esc(fmtDate(d[0].date)) + ' ' + esc([d[0].fromTo, d[0].notes].filter(Boolean).join(' · ').slice(0, 60)) + ' · in sheet tab: ' + esc(fmtDate(d[1].date)) + '</li>').join('') + '</ul></div>';
+    }
     // rows of the employee's expense tab that were NOT counted — so nothing is missed quietly
     const skipped = ((S.tabSkipped || {})[e.id] || []).filter((x) => !x.date || cycleOf(x.date) === month || cycleOf(x.date) === addMonths(month, -1));
     if (skipped.length) {
@@ -1921,7 +1944,7 @@
       const keep = S.sheet && S.sheet.name === r.name ? (S.sheet.fresh || {}) : {};
       Object.keys(keep).forEach((k) => { if (Date.now() - keep[k] < 10 * 60000) fresh[k] = fresh[k] || keep[k]; });
       S.sheetSeen[r.name] = new Set(t.records.map((x) => x.sig));
-      S.sheet = { tabs: r.tabs, appTabs: r.appTabs || [], readOnly: !!r.readOnly, name: r.name, rows: r.rows, rowNums: r.rowNums || null, total: r.totalRows || 0, loading: false, refreshing: false, error: '', at: Date.now(), fresh: fresh };
+      S.sheet = { tabs: r.tabs, appTabs: r.appTabs || [], readOnly: !!r.readOnly, fromFile: r.fromFile || '', oldCopy: !!r.oldCopy, name: r.name, rows: r.rows, rowNums: r.rowNums || null, total: r.totalRows || 0, loading: false, refreshing: false, error: '', at: Date.now(), fresh: fresh };
       S.sheetBusy = false;
       const nNew = Object.keys(fresh).filter((k) => !keep[k]).length;
       if (quiet && nNew) toast(nNew + ' new row' + (nNew > 1 ? 's' : '') + ' in ' + r.name);
@@ -2006,6 +2029,7 @@
 
     const t = parseTab(sh.rows, sh.rowNums);
     if (isHidden) h += '<div class="notice" style="margin:0 0 12px">🔒 Hidden: only Admins can see this tab.</div>';
+    if (sh.fromFile) h += '<div class="notice" style="margin:0 0 12px">📒 From the accountant’s spreadsheet “' + esc(sh.fromFile) + '” — the one the dashboard reads.' + (sh.oldCopy ? ' The “' + esc(sh.name) + '” tab inside the office sheet is an old copy that is not used — it can be deleted.' : '') + '</div>';
     if (sh.readOnly) h += '<div class="notice" style="margin:0 0 12px">📱 The dashboard’s own record of ' + esc(APP_TAB_LABEL[sh.name] || sh.name) + '. Add or change these on their dashboard page; money entries are also written into the Day Book.</div>';
     if (isLinkedTab(sh.name)) {
       h += '<div class="notice" style="margin:0 0 12px">This tab is linked to <a href="#/salary"><b>Employees &amp; salary</b></a>. Rows you add or edit here are synced to the employee list automatically.</div>';

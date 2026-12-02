@@ -7,7 +7,7 @@
  * the Web App URL in assets/js/config.js.
  */
 
-const API_VERSION = '2026-12-02.4';
+const API_VERSION = '2026-12-02.5';
 const DOCS_FOLDER = 'Urbane Living - Client Documents';
 const MAX_DOC_BYTES = 10 * 1024 * 1024;
 const SPREADSHEET_ID = '1MAtOq_XKFCRWr7cMFMWYiEVXl71C9tokYj2NCeA2pkQ';
@@ -869,18 +869,39 @@ function cleanSource_(src, lastSync) {
 // ---------------------------------------------------------------------------
 // Other tabs in the spreadsheet (read-only view of data the app doesn't manage)
 // ---------------------------------------------------------------------------
+// The Day Book the dashboard really reads may live in the accountant's own spreadsheet:
+// Sheet data shows (and edits) that one, not an old copy in the office sheet.
+// The accountant's spreadsheet when the Day Book (and the employees' expense tabs) are read from it.
+function otherBook_() {
+  const cfg = readSettings_().mirror;
+  if (!cfg.spreadsheetId) return null;
+  try {
+    const book = dayBookBook_(cfg, true);
+    return book.getId() === ss_().getId() ? null : book;
+  } catch (e) { return null; }
+}
+// Tabs the dashboard reads come from that file; a tab of the same name in the office sheet is an old copy.
+function tabSheet_(name) {
+  const other = otherBook_();
+  return (other && other.getSheetByName(name)) || ss_().getSheetByName(name);
+}
+// Where the employees' expense tabs are read from (and dashboard expenses are written to).
+function expenseBook_() { return otherBook_() || ss_(); }
+
 function sheetTabs_(name, isAdmin) {
   const ss = ss_();
   const hidden = readSettings_().hiddenTabs;
-  const tabs = ss.getSheets().map(function (sh) { return sh.getName(); })
+  const other = otherBook_();
+  const otherTabs = other ? other.getSheets().map(function (sh) { return sh.getName(); }) : [];
+  const tabs = otherTabs.concat(ss.getSheets().map(function (sh) { return sh.getName(); }).filter(function (n) { return otherTabs.indexOf(n) < 0; }))
     .filter(function (n) { return !(n in SCHEMA) && (isAdmin || hidden.indexOf(n) < 0); });
   // the dashboard's own data, to look at (changed only through the dashboard's pages)
   const appTabs = APP_VIEW_TABS_.filter(function (n) { return ss.getSheetByName(n); });
   const all = tabs.concat(appTabs);
   if (!name || all.indexOf(name) < 0) name = tabs[0] || appTabs[0] || '';
   if (!name) return { tabs: tabs, appTabs: appTabs, name: '', rows: [] };
-  const res = sheetTabRows_(ss.getSheetByName(name));
-  return Object.assign(res, { tabs: tabs, appTabs: appTabs, name: name, readOnly: appTabs.indexOf(name) >= 0 });
+  const res = sheetTabRows_(tabSheet_(name));
+  return Object.assign(res, { tabs: tabs, appTabs: appTabs, name: name, readOnly: appTabs.indexOf(name) >= 0, fromFile: other && otherTabs.indexOf(name) >= 0 ? other.getName() : '', oldCopy: !!(other && otherTabs.indexOf(name) >= 0 && ss.getSheetByName(name)) });
 }
 const APP_VIEW_TABS_ = ['SalaryPayments', 'SalaryAdvances', 'EmployeeExpenses', 'ClientPayments', 'ClientWork', 'OfficeExpenses', 'Clients', 'Attendance', 'LeaveRequests', 'Documents'];
 function sheetTabRows_(sh) {
@@ -903,7 +924,7 @@ function editableTab_(name, user) {
   name = String(name || '');
   if (!name || name in SCHEMA) throw err_('This tab cannot be edited here');
   if (user && user.role !== 'Admin' && readSettings_().hiddenTabs.indexOf(name) >= 0) throw err_('This tab is hidden by Admin', 'FORBIDDEN');
-  const sh = ss_().getSheetByName(name);
+  const sh = tabSheet_(name);
   if (!sh) throw err_('Tab "' + name + '" not found');
   return sh;
 }
@@ -1572,7 +1593,7 @@ function expenseRowFor_(r) {
 }
 function mirrorExpense_(r, op) {
   const cfg = readSettings_().mirror;
-  const ss = ss_();
+  const ss = expenseBook_();
   const emp = readTable_('Employees').filter(function (e) { return e.id === r.employeeId; })[0];
   if (!emp && op !== 'delete') return;
   let tab = emp ? expenseTabs_(ss, cfg.tab || 'Day Book').filter(function (t) { return t.emp.id === emp.id; })[0] : null;
@@ -1643,7 +1664,7 @@ function mirrorBackfill_() {
   // employee expenses typed in the dashboard → their tabs
   let ex = 0;
   const marks = {};
-  ss_().getSheets().forEach(function (x) {
+  expenseBook_().getSheets().forEach(function (x) {
     if (SCHEMA[x.getName()] || !x.getLastRow()) return;
     x.createTextFinder('^App [A-Z]{2}[\\w-]*$').useRegularExpression(true).findAll().forEach(function (c) { marks[String(c.getValue()).slice(4)] = true; });
   });
