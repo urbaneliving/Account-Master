@@ -462,7 +462,12 @@
     // The accountant's Salary Sheet of this month lists everyone paid that month: not on it (and no payment) = no salary
     const monthSheet = (src.sheet || {})[month];
     const offSheet = !sheet && !pay && monthSheet && Object.keys(monthSheet).length >= 3;
-    const base = offSheet ? 0 : sheet ? num(sheet.salary) : pay && num(pay.baseSalary) ? num(pay.baseSalary) : num(emp.monthlySalary);
+    // no Salary Sheet for this month: a salary typed with the payment, else (for older months) the salary
+    // of the next Salary Sheet month — a later raise must not change older months — else today's salary
+    const sheetMonths = Object.keys(src.sheet || {}).filter((mm) => (src.sheet[mm] || {})[key]).sort();
+    const near = sheetMonths.find((mm) => mm > month); // months after the last Salary Sheet use today's salary
+    const typedBase = pay && !/\[daybook\]/.test(pay.notes || '') && num(pay.baseSalary);
+    const base = offSheet ? 0 : sheet ? num(sheet.salary) : typedBase ? num(pay.baseSalary) : near ? num(src.sheet[near][key].salary) : pay && num(pay.baseSalary) ? num(pay.baseSalary) : num(emp.monthlySalary);
     const leaveDays = leaveDaysIn(src.leaves, month);
     const sheetAbsent = sheet ? num(sheet.absent) : 0;
     const absentDays = Math.max(sheetAbsent, leaveDays);
@@ -1952,7 +1957,7 @@
     const e = byId('Employees', id);
     if (!e) return '<a class="back" href="#/salary">' + icon('back') + 'Employees & salary</a><div class="empty">Employee not found</div>';
     const st = ui('employee');
-    if (st.id !== id) { S.ui.employee = { id: id, month: ui('salary').month || thisMonth() }; }
+    if (st.id !== id) { S.ui.employee = { id: id, month: ui('salary').month || lastMonth() }; }
     const month = ui('employee').month;
     const s = salaryFor(e, month);
     const rate = num(e.perKmRate) || num(S.settings.company.perKmRate);
@@ -1978,14 +1983,14 @@
 
     const hist = [];
     for (let i = 0; i < 12; i++) {
-      const m = addMonths(thisMonth(), -i);
+      const m = addMonths(cycleOf(today()), -i);
       if (e.joiningDate && monthEnd(m) < e.joiningDate) break;
       hist.push(Object.assign({ id: m }, salaryFor(e, m)));
     }
     h += '<div class="card"><div class="card-head"><h2>Last 12 months</h2></div><div class="card-body">' + dataTable('emp-hist', [
       { k: 'month', l: 'Month', primary: true, f: (x) => esc(fmtMonth(x.month)) },
-      { k: 'net', l: 'Net', r: true, v: (x) => x.net, f: (x) => inr(x.net) },
-      { k: 'paid', l: 'Paid', r: true, v: (x) => x.paid, f: (x) => x.pay ? inr(x.paid) : statusBadge('Pending') },
+      { k: 'net', l: 'Net', r: true, v: (x) => x.net, f: (x) => inr(x.net) + (x.overOut ? '<div class="cell-sub">' + inr(x.overOut) + ' cut from ' + esc(fmtMonth(x.overTo)) + '</div>' : '') },
+      { k: 'paid', l: 'Paid', r: true, v: (x) => x.paid, f: (x) => (x.pay ? inr(x.paid) + (slipStatus(x) === 'Partial' ? '<div class="cell-sub">bal ' + inr(x.balance) + '</div>' : '') : slipStatus(x) === 'Paid' ? statusBadge('Paid') + '<div class="cell-sub">covered by advances</div>' : statusBadge('Pending')) },
     ], hist, { onRow: 'emp-month' }) + '</div></div></div>';
 
     h += paymentsTable('emp-pays', (S.salaryLines || []).filter((x) => x.employeeId === e.id), month);
@@ -3089,14 +3094,14 @@
       '</div>' + (e.bankDetails ? '<p class="small muted" style="margin-bottom:0">Paid to: ' + esc(e.bankDetails) + '</p>' : '') + '</div></div>';
     const hist = [];
     for (let i = 0; i < 12; i++) {
-      const m = addMonths(thisMonth(), -i);
+      const m = addMonths(cycleOf(today()), -i);
       if (e.joiningDate && monthEnd(m) < e.joiningDate) break;
       hist.push(Object.assign({ id: m }, mySalary(m)));
     }
     h += '<div class="card"><div class="card-head"><h2>Last 12 months</h2></div><div class="card-body">' + dataTable('me-hist', [
       { k: 'month', l: 'Month', primary: true, f: (x) => esc(fmtMonth(x.month)) },
-      { k: 'net', l: 'Net', r: true, v: (x) => x.net, f: (x) => inr(x.net) },
-      { k: 'paid', l: 'Paid', r: true, v: (x) => x.paid, f: (x) => (x.pay ? inr(x.paid) : statusBadge('Pending')) },
+      { k: 'net', l: 'Net', r: true, v: (x) => x.net, f: (x) => inr(x.net) + (x.overOut ? '<div class="cell-sub">' + inr(x.overOut) + ' cut from ' + esc(fmtMonth(x.overTo)) + '</div>' : '') },
+      { k: 'paid', l: 'Paid', r: true, v: (x) => x.paid, f: (x) => (x.pay ? inr(x.paid) + (slipStatus(x) === 'Partial' ? '<div class="cell-sub">bal ' + inr(x.balance) + '</div>' : '') : slipStatus(x) === 'Paid' ? statusBadge('Paid') + '<div class="cell-sub">covered by advances</div>' : statusBadge('Pending')) },
     ], hist, { onRow: 'me-month' }) + '</div></div></div>';
 
     h += paymentsTable('me-pays', S.me.salaryLines || [], st.month);
