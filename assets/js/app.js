@@ -1969,6 +1969,21 @@
       '<div class="page-actions">' + (canWrite() ? '<button class="btn" data-act="edit" data-t="Employees" data-id="' + esc(e.id) + '">' + icon('edit') + 'Edit</button>' : '') +
       '<button class="btn" data-act="print">' + icon('print') + 'Print</button></div></div></div>';
     h += ledgerCard(e, 'employee');
+    // older months whose salary was paid only in part: still owed to the employee
+    // (only from the month before the first Salary Sheet: older months' records are not complete)
+    const firstSheet = Object.keys(S.salarySheet || {}).sort()[0];
+    const fromM = firstSheet ? addMonths(firstSheet, -1) : addMonths(month, -3);
+    const older = [];
+    for (let i = 1; i <= 6; i++) {
+      const om = addMonths(month, -i);
+      if (om < fromM || (e.joiningDate && monthEnd(om) < e.joiningDate)) break;
+      const os = salaryFor(e, om);
+      if (os.pay && os.balance > 0.5) older.push(os);
+    }
+    if (older.length) {
+      h += '<div class="notice" style="margin:0 0 12px"><b>Older salary still due: ' + inr(sum(older, 'balance')) + '</b> — pay it with this salary, and record it on that month:<ul style="margin:6px 0 0;padding-left:18px">' +
+        older.map((os) => '<li>' + esc(fmtMonth(os.month)) + ': ' + inr(os.balance) + ' left (net ' + inr(os.net) + ', paid ' + inr(os.paid) + ')' + (canWrite() ? ' <a href="#" data-act="pay" data-id="' + esc(e.id) + '" data-month="' + os.month + '">Edit ' + esc(fmtMonth(os.month)) + ' payment</a>' : '') + '</li>').join('') + '</ul></div>';
+    }
 
     h += '<div class="filters"><input class="input" type="month" data-filter="month" value="' + esc(month) + '" aria-label="Month">' + rangeTag(month) +
       addBtn('EmployeeExpenses', 'Add expense', { employeeId: e.id, salaryMonth: month }) + addBtn('ExpensePayments', 'Paid expense', { employeeId: e.id, salaryMonth: month }) + addBtn('SalaryAdvances', 'Give advance', { employeeId: e.id, salaryMonth: month }) + '</div>';
@@ -4045,7 +4060,7 @@
       case 'add': openForm(el.dataset.t, null, el.dataset.presets ? JSON.parse(el.dataset.presets) : null); break;
       case 'edit': e.stopPropagation(); openForm(el.dataset.t, byId(el.dataset.t, el.dataset.id)); break;
       case 'del': e.stopPropagation(); deleteRecord(el.dataset.t, el.dataset.id); break;
-      case 'pay': e.stopPropagation(); openSalaryPay(el.dataset.id, el.dataset.month); break;
+      case 'pay': e.stopPropagation(); e.preventDefault(); openSalaryPay(el.dataset.id, el.dataset.month); break;
       case 'open-client': if (!e.target.closest('button, a')) location.hash = '#/clients/' + encodeURIComponent(el.dataset.id); break;
       case 'open-emp': if (!e.target.closest('button, a')) location.hash = '#/employees/' + encodeURIComponent(el.dataset.id); break;
       case 'emp-month': ui('employee').month = el.dataset.id; renderPage(); window.scrollTo(0, 0); break;
