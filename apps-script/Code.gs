@@ -7,7 +7,7 @@
  * the Web App URL in assets/js/config.js.
  */
 
-const API_VERSION = '2026-12-02.9';
+const API_VERSION = '2026-12-03.1';
 const DOCS_FOLDER = 'Urbane Living - Client Documents';
 const MAX_DOC_BYTES = 10 * 1024 * 1024;
 const SPREADSHEET_ID = '1MAtOq_XKFCRWr7cMFMWYiEVXl71C9tokYj2NCeA2pkQ';
@@ -83,6 +83,13 @@ const SCHEMA = {
     refs: { employeeId: 'Employees' },
     unique: ['salaryMonth', 'employeeId'],
   },
+  // Conveyance / expense money paid to an employee: it pays off their expenses (not their salary).
+  ExpensePayments: {
+    editable: true, prefix: 'EP',
+    fields: 'id date:date employeeId amount:number mode salaryMonth:month notes monthSet ' + META_FIELDS,
+    required: ['date', 'employeeId', 'amount', 'salaryMonth'],
+    refs: { employeeId: 'Employees' },
+  },
   Estimates: {
     fields: 'id estimateNo version:number isOriginal estimateDate:date clientName clientPhone clientAddress grandTotal:number status clientId data logs ' + META_FIELDS,
   },
@@ -104,7 +111,7 @@ const SCHEMA = {
 // Records that block deletion of a parent row.
 const CHILDREN = {
   Clients: [['ClientWork', 'clientId'], ['ClientPayments', 'clientId'], ['EmployeeExpenses', 'clientId']],
-  Employees: [['EmployeeExpenses', 'employeeId'], ['SalaryAdvances', 'employeeId'], ['SalaryPayments', 'employeeId']],
+  Employees: [['EmployeeExpenses', 'employeeId'], ['SalaryAdvances', 'employeeId'], ['SalaryPayments', 'employeeId'], ['ExpensePayments', 'employeeId']],
 };
 
 const DEFAULT_SETTINGS = {
@@ -402,9 +409,10 @@ function saveRecord_(user, table, rec, newId) {
   if (!def || !def.editable) throw err_('Invalid table');
   needRole_(user, WRITE_ROLES);
   rec = sanitize_(table, rec || {});
-  if ((table === 'EmployeeExpenses' || table === 'SalaryAdvances') && /^\d{4}-\d{2}-\d{2}$/.test(String(rec.date || ''))) {
-    // Month = the 10th–9th salary month of the date, unless Admin / accountant chose another one.
-    const auto = cycleOf_(rec.date);
+  if ((table === 'EmployeeExpenses' || table === 'SalaryAdvances' || table === 'ExpensePayments') && /^\d{4}-\d{2}-\d{2}$/.test(String(rec.date || ''))) {
+    // Month = the 10th–9th salary month of the date (a conveyance payment: the month before it is paid),
+    // unless Admin / accountant chose another one.
+    const auto = table === 'ExpensePayments' ? workMonthOf_(rec.date) : cycleOf_(rec.date);
     if (!/^\d{4}-\d{2}$/.test(String(rec.salaryMonth || ''))) rec.salaryMonth = auto;
     rec.monthSet = rec.salaryMonth !== auto ? '1' : '';
     const ref = (String(rec.notes || '').match(/Day Book (DB-[\w-]+)/) || [])[1];
@@ -904,7 +912,7 @@ function sheetTabs_(name, isAdmin) {
   const res = sheetTabRows_(tabSheet_(name));
   return Object.assign(res, { tabs: tabs, appTabs: appTabs, name: name, readOnly: appTabs.indexOf(name) >= 0, fromFile: other && otherTabs.indexOf(name) >= 0 ? other.getName() : '', oldCopy: !!(other && otherTabs.indexOf(name) >= 0 && ss.getSheetByName(name)) });
 }
-const APP_VIEW_TABS_ = ['SalaryPayments', 'SalaryAdvances', 'EmployeeExpenses', 'ClientPayments', 'ClientWork', 'OfficeExpenses', 'Clients', 'Attendance', 'LeaveRequests', 'Documents'];
+const APP_VIEW_TABS_ = ['SalaryPayments', 'SalaryAdvances', 'EmployeeExpenses', 'ExpensePayments', 'ClientPayments', 'ClientWork', 'OfficeExpenses', 'Clients', 'Attendance', 'LeaveRequests', 'Documents'];
 function sheetTabRows_(sh) {
   const total = sh.getLastRow();
   const lastCol = Math.min(sh.getLastColumn(), 60);
@@ -1059,7 +1067,7 @@ function mySelf_(user) {
       id: e.id, empCode: e.empCode, name: e.name, designation: e.designation, phone: e.phone, email: e.email, joiningDate: e.joiningDate,
       monthlySalary: e.monthlySalary, perKmRate: e.perKmRate, status: e.status, bankDetails: e.bankDetails,
     },
-    expenses: mine('EmployeeExpenses'), advances: mine('SalaryAdvances'), payments: mine('SalaryPayments'),
+    expenses: mine('EmployeeExpenses'), advances: mine('SalaryAdvances'), payments: mine('SalaryPayments'), expensePayments: mine('ExpensePayments'),
     salarySheet: (function () {
       const all = salarySheetMonths_(); const key = String(e.name).trim().split(/\s+/)[0].toLowerCase(); const out = {};
       Object.keys(all).forEach(function (mo) { if (all[mo][key]) { const o = {}; o[key] = all[mo][key]; out[mo] = o; } });
@@ -1517,7 +1525,7 @@ function authorizeDrive() {
 // from the Day Book import are not written back. The script owner needs edit
 // access to that spreadsheet.
 // ---------------------------------------------------------------------------
-const MIRROR_TABLES = ['ClientPayments', 'ClientWork', 'OfficeExpenses', 'SalaryAdvances', 'SalaryPayments'];
+const MIRROR_TABLES = ['ClientPayments', 'ClientWork', 'OfficeExpenses', 'SalaryAdvances', 'SalaryPayments', 'ExpensePayments'];
 const MIRROR_HEAD = ['Date', 'DR', 'CR', 'Narration', 'Remarks', 'App Ref'];
 
 // Which spreadsheet holds the Day Book: the linked one if it has the tab, else
@@ -1575,6 +1583,7 @@ function mirrorRow_(table, r) {
     case 'ClientWork': return [r.date, Number(r.amount) || 0, '', [r.costType, r.description, r.vendor].filter(String).join(' — '), client(r.clientId) + ' Site'];
     case 'OfficeExpenses': return [r.date, Number(r.amount) || 0, '', [r.description || r.category, r.paidTo].filter(String).join(' — ') + (r.mode ? ' (' + r.mode + ')' : ''), r.category];
     case 'SalaryAdvances': return [r.date, Number(r.amount) || 0, '', 'Being Payment to ' + (r.mode ? r.mode + ' ' : '') + emp(r.employeeId) + ' Advance', emp(r.employeeId) + ' Advance (' + monthName_(r.salaryMonth) + ')'];
+    case 'ExpensePayments': return [r.date, Number(r.amount) || 0, '', 'Being Payment to ' + (r.mode ? r.mode + ' ' : '') + emp(r.employeeId) + ' Conveyance & Expense', emp(r.employeeId) + ' ( Conveyance & Expense ) for ' + monthName_(r.salaryMonth)];
     case 'SalaryPayments': return [r.paidDate, Number(r.paidAmount) || 0, '', 'Being Payment to ' + (r.mode ? r.mode + ' ' : '') + emp(r.employeeId) + ' Salary', emp(r.employeeId) + ' Salary for ' + monthName_(r.salaryMonth)];
   }
   return null;
@@ -1889,7 +1898,16 @@ function knownSalary_(name) {
   return e ? Number(e.monthlySalary) || 0 : 0;
 }
 
+// A payment to an employee that says conveyance / expense (and not salary) pays their expenses.
 function classifyLine_(line, rules) {
+  const c = classifyLineRaw_(line, rules);
+  if (c && c.kind === 'salary' && !c.parts) {
+    const t = (String(line.narration || '') + ' | ' + String(line.remarks || '')).toLowerCase();
+    if (/convey|convay|conve\b|expense|\bexp\b|petrol|fuel|travel|travai/.test(t) && !/\bsal(ary)?\b/.test(t)) c.kind = 'exppay';
+  }
+  return c;
+}
+function classifyLineRaw_(line, rules) {
   const narr = line.narration.toLowerCase();
   const rem = line.remarks.toLowerCase();
   const both = narr + ' | ' + rem;
@@ -2251,6 +2269,7 @@ function applyLine_(user, c, ref) {
   }
   if (c.kind === 'advance') return add('SalaryAdvances', { date: c.date, employeeId: ensureNamed_(user, 'Employees', c.employee), amount: c.amount, mode: c.mode, salaryMonth: c.salaryMonth, notes: note + ' ' + c.desc.slice(0, 150) });
   if (c.kind === 'expense') return add('EmployeeExpenses', { date: c.date, employeeId: c.employeeId, expenseType: c.expenseType, fromTo: c.desc.slice(0, 200), km: c.km || '', rate: c.rate || '', amount: c.amount, salaryMonth: c.salaryMonth, officeCategory: c.officeCategory || '', notes: 'From the "' + c.tab + '" tab ' + DAYBOOK_TAG });
+  if (c.kind === 'exppay') return add('ExpensePayments', { date: c.date, employeeId: ensureNamed_(user, 'Employees', c.employee), amount: c.amount, mode: c.mode, salaryMonth: c.salaryMonth, notes: note + ' ' + String(c.desc || '').slice(0, 150) });
   if (c.kind === 'salary') {
     const empId = ensureNamed_(user, 'Employees', c.employee);
     if (RUN_) {
@@ -2750,7 +2769,7 @@ function setPayMonth_(user, ref, month) {
 function applyMonthOverride_(c, month) {
   if (!month) return c;
   if (c.parts) c.parts.forEach(function (p) { if (p.kind === 'salary' || p.kind === 'advance') p.salaryMonth = month; });
-  if (c.kind === 'salary' || c.kind === 'advance' || c.kind === 'expense') c.salaryMonth = month;
+  if (c.kind === 'salary' || c.kind === 'advance' || c.kind === 'expense' || c.kind === 'exppay') c.salaryMonth = month;
   return c;
 }
 

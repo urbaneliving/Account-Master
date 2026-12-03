@@ -315,14 +315,30 @@
       onChange(f, key) { monthFromDate(f, key); },
       beforeSave(r) { if (!r.salaryMonth) r.salaryMonth = cycleOf(r.date); },
     },
+    // Conveyance / expense money given to an employee: it pays off their expenses, not their salary.
+    ExpensePayments: {
+      title: 'Paid expense',
+      fields: [
+        { k: 'date', l: 'Paid on', t: 'date', req: true, def: today },
+        { k: 'employeeId', l: 'Employee', t: 'ref', ref: 'Employees', req: true },
+        { k: 'amount', l: 'Amount paid (₹)', t: 'money', req: true, hint: 'Conveyance / expenses paid to the employee' },
+        { k: 'mode', l: 'Payment mode', t: 'select', list: 'paymentModes', def: () => 'UPI' },
+        { k: 'salaryMonth', l: 'Pays expenses of', t: 'month', req: true, def: () => addMonths(thisMonth(), -1), hint: 'Paid in November = October’s expenses. Anything paid beyond them is kept for the next expenses.' },
+        { k: 'notes', l: 'Notes', t: 'textarea', full: true },
+      ],
+      onChange(f, key) {
+        if (f.get('date') && !f.touched('salaryMonth') && (f.isNew || key === 'date') && key !== '__init') f.set('salaryMonth', addMonths(f.get('date').slice(0, 7), -1));
+      },
+      beforeSave(r) { if (!r.salaryMonth) r.salaryMonth = addMonths(String(r.date).slice(0, 7), -1); },
+    },
     SalaryPayments: {
       title: 'Salary payment',
       fields: [
         { k: 'salaryMonth', l: 'Salary month', t: 'month', req: true, readonly: () => true },
         { k: 'employeeId', l: 'Employee', t: 'ref', ref: 'Employees', req: true, readonly: () => true },
         { k: 'baseSalary', l: 'Base salary (₹)', t: 'money' },
-        { k: 'expenses', l: '+ Expenses (₹)', t: 'money', readonly: () => true },
-        { k: 'advances', l: '− Advances (₹)', t: 'money', readonly: () => true },
+        { k: 'expenses', l: '+ Expenses (₹)', t: 'money', readonly: () => true, show: (f) => num(f.get('expenses')) !== 0, hint: 'Expenses are paid with “Paid expense”' },
+        { k: 'advances', l: '− Advances (₹)', t: 'money', readonly: () => true, hint: 'Includes anything taken beyond last month’s salary' },
         { k: 'deduction', l: '− Other deduction (₹)', t: 'money', hint: 'Leave / late / other' },
         { k: 'bonus', l: '+ Bonus / incentive (₹)', t: 'money' },
         { k: 'netPayable', l: 'Net payable (₹)', t: 'money', readonly: () => true },
@@ -474,39 +490,46 @@
     if (f.get('date') && !f.touched('salaryMonth') && (f.isNew || key === 'date')) f.set('salaryMonth', cycleOf(f.get('date')));
   }
 
-  // When last month's salary was paid only in part (e.g. "Advance Salary Paid" =
-  // salary only), its unpaid expenses move into this month's salary. Last month
-  // then shows them as moved, so nothing is counted twice.
-  function withCarry(emp, month, src, depth) {
-    const s = calcSalary(emp, month, src);
-    s.carryIn = 0;
-    if (depth > 0) {
-      const prev = withCarry(emp, addMonths(month, -1), src, depth - 1);
-      const owed = round2(prev.balance - (prev.carryOut || 0));
-      if (prev.paid > 0 && owed > 0.5) {
-        // Paid "salary only": the payment covers the salary (a few rupees more or less is
-        // rounding, not expenses paid) → ALL of last month's expenses move on, as in the sheet.
-        const unpaidExp = round2(prev.expenses + prev.carryIn);
-        const salaryPart = round2(prev.net - unpaidExp);
-        const extra = round2(prev.paid - salaryPart);
-        const c = extra <= Math.max(100, salaryPart * 0.02) ? unpaidExp : round2(Math.min(unpaidExp, owed));
-        if (c > 0.5) { s.carryIn = c; s.carryFrom = prev.month; s.net = round2(s.net + c); s.balance = round2(s.balance + c); }
-      } else if (owed < -0.5) {
-        // Last month more was given than its salary (advances taken in November against October's salary,
-        // or payments): the extra is cut from this month's salary.
-        s.overIn = round2(-owed); s.overFrom = prev.month; s.net = round2(s.net - s.overIn); s.balance = round2(s.balance - s.overIn);
-      }
-    }
-    return s;
-  }
+  // Salary and expenses are two running accounts, month after month:
+  //  salary   = base − advances − leave + bonus − what was taken beyond last month's salary; paid by salary payments
+  //  expenses = still due from before + this month's expenses − “Paid expense” (conveyance) payments
+  // A salary payment beyond the salary pays the expenses (old months paid both together). Once a later month
+  // exists, a month's left-over expenses and anything taken beyond its salary move on to the next month.
   function salaryWithCarry(emp, month, src) {
-    const s = withCarry(emp, month, src, 3);
-    if (month < cycleOf(today())) {
-      const next = withCarry(emp, addMonths(month, 1), src, 4);
-      if (next.carryIn > 0 && next.carryFrom === month) { s.carryOut = next.carryIn; s.carryTo = next.month; s.balance = round2(s.balance - next.carryIn); }
-      if (next.overIn > 0 && next.overFrom === month) { s.overOut = next.overIn; s.overTo = next.month; s.balance = round2(s.balance + next.overIn); }
+    const cur = cycleOf(today());
+    const used = [].concat(src.exp, src.adv, src.pays, src.exppays || []).map((x) => x.salaryMonth).filter((m) => /^\d{4}-\d{2}$/.test(m || '')).sort();
+    let start = addMonths(month, -18);
+    if (used.length && used[0] > start) start = used[0];
+    if (start > month) start = month;
+    let expPrev = 0, overPrev = 0, prevM = '';
+    for (let m = start; ; m = addMonths(m, 1)) {
+      const s = calcSalary(emp, m, src);
+      s.expPays = (src.exppays || []).filter((x) => x.salaryMonth === m);
+      s.expPaid = round2(sum(s.expPays, 'amount'));
+      s.carryIn = expPrev; s.carryFrom = prevM;
+      s.overIn = overPrev; s.overFrom = prevM;
+      s.salaryPart = round2(s.base - s.advances - s.deduction + s.bonus - s.overIn);
+      s.expDue = round2(s.expenses + s.carryIn - s.expPaid);
+      s.net = round2(s.salaryPart + s.expDue);
+      // a salary payment beyond the salary pays the expenses
+      s.paidToExp = s.paid > 0 && s.expDue > 0 ? Math.max(0, Math.min(s.expDue, round2(s.paid - Math.max(0, s.salaryPart)))) : 0;
+      s.balance = round2(s.net - s.paid);
+      s.carryOut = 0; s.overOut = 0;
+      if (m < cur) {
+        let expLeft = round2(s.expDue - s.paidToExp);
+        let salLeft = round2(s.salaryPart - (s.paid - s.paidToExp));
+        // more taken than the salary while expenses are due: one settles the other
+        if (salLeft < -0.5 && expLeft > 0.5) { s.setOff = Math.min(expLeft, -salLeft); expLeft = round2(expLeft - s.setOff); salLeft = round2(salLeft + s.setOff); }
+        // paid for expenses older than anything recorded in the dashboard: settled, not carried on
+        const anyExp = src.exp.some((x) => x.salaryMonth && x.salaryMonth <= m);
+        if (expLeft < -0.5 && !anyExp) { s.oldExpPaid = round2(-expLeft); s.balance = round2(s.balance - expLeft); }
+        else if (Math.abs(expLeft) > 0.5) { s.carryOut = expLeft; s.carryTo = addMonths(m, 1); s.balance = round2(s.balance - expLeft); }
+        if (salLeft < -0.5) { s.overOut = round2(-salLeft); s.overTo = addMonths(m, 1); s.balance = round2(s.balance + s.overOut); }
+        expPrev = s.carryOut; overPrev = s.overOut;
+      } else { expPrev = 0; overPrev = 0; }
+      prevM = m;
+      if (m >= month) return s;
     }
-    return s;
   }
   // Directors / VPs: money given to the company, paid for it from their own account / card / pocket,
   // salary earned (Salary Sheet months) and money taken from it — and who owes whom.
@@ -541,14 +564,51 @@
     return h;
   }
 
+  // Conveyance / expense payments to employees.
+  function expPaysTable(id, list, title, withName) {
+    return '<h2 style="margin:16px 0 10px">' + esc(title) + '</h2><div class="card" style="margin-bottom:16px">' + dataTable(id, [
+      { k: 'date', l: 'Paid on', f: (r) => esc(fmtDate(r.date)), csv: (r) => r.date },
+      ...(withName ? [{ k: 'employee', l: 'Employee', primary: true, v: (r) => empName(r.employeeId), f: (r) => '<a href="#/employees/' + encodeURIComponent(r.employeeId) + '"><b>' + esc(empName(r.employeeId)) + '</b></a>' }] : []),
+      { k: 'mode', l: 'Mode', primary: !withName, f: (r) => esc(r.mode || '') + (r.notes ? '<div class="cell-sub">' + esc(String(r.notes).replace(/\s*\[daybook\]\s*/, ' ')) + '</div>' : '') },
+      { k: 'month', l: 'Pays expenses of', v: (r) => r.salaryMonth, f: (r) => esc(fmtMonth(r.salaryMonth)) },
+      { k: 'amount', l: 'Amount', r: true, total: true, v: (r) => num(r.amount), f: (r) => inr(r.amount) },
+    ], list, { actions: (r) => rowActions('ExpensePayments', r), name: title, sort: { k: 'date', dir: 'desc' }, empty: 'No conveyance / expense paid for this month' }) + '</div>';
+  }
+
+  // The salary slip lines: salary part, expenses part (running), payments and what moves to next month.
+  function slipRows(s, month, mine) {
+    const r = (label, v, cls) => '<span>' + label + '</span><span class="num' + (cls ? ' ' + cls : '') + '">' + v + '</span>';
+    let h = r('Base salary' + (s.offSheet ? ' <span class="small muted">(not on the ' + esc(fmtMonth(month)) + ' Salary Sheet)</span>' : ''), inr(s.base));
+    if (s.advances) h += r('− Advances (' + s.adv.length + ')', inr(s.advances), 'neg');
+    if (s.overIn) h += r('− Taken more than ' + esc(fmtMonth(s.overFrom)) + ' salary', inr(s.overIn), 'neg');
+    if (s.deduction) h += r('− ' + (s.leaveCut ? (s.absentDays ? 'Leave / absent (' + s.absentDays + ' day' + (s.absentDays === 1 ? '' : 's') + ')' : 'Part month (as per Salary Sheet)') : 'Other deduction'), inr(s.deduction), 'neg');
+    if (s.bonus) h += r('+ Bonus / incentive', inr(s.bonus), 'pos');
+    h += r('<b>Salary for ' + esc(fmtMonth(month)) + '</b>', '<b>' + inr(s.salaryPart) + '</b>');
+    h += r('+ Expenses this month (' + s.exp.length + ')', inr(s.expenses), 'pos');
+    if (s.carryIn > 0.5) h += r('+ Expenses still due till ' + esc(fmtMonth(s.carryFrom)), inr(s.carryIn), 'pos');
+    if (s.carryIn < -0.5) h += r('− Paid ahead on expenses till ' + esc(fmtMonth(s.carryFrom)), inr(-s.carryIn), 'neg');
+    if (s.expPaid) h += r('− Paid expense / conveyance (' + s.expPays.length + ')', inr(s.expPaid), 'neg');
+    h += r('<b>Expenses due</b>', '<b>' + inr(s.expDue) + '</b>');
+    h += '<span class="total">Net payable</span><span class="total num">' + inr(s.net) + '</span>';
+    h += r('Salary paid' + (s.pay ? ' on ' + esc(fmtDate(s.pay.paidDate)) + (mine && s.pay.mode ? ' · ' + esc(s.pay.mode) : '') : ''), inr(s.paid));
+    if (s.paidToExp) h += r('<span class="small muted">of which paid towards expenses</span>', inr(s.paidToExp));
+    if (s.setOff) h += r('<span class="small muted">expenses set off against money taken</span>', inr(s.setOff));
+    if (s.carryOut > 0.5) h += r('→ Expenses still due, moved to ' + esc(fmtMonth(s.carryTo)), inr(s.carryOut));
+    if (s.carryOut < -0.5) h += r('→ Paid ahead on expenses, kept for ' + esc(fmtMonth(s.carryTo)), inr(-s.carryOut));
+    if (s.oldExpPaid) h += r('<span class="small muted">paid for expenses from before the dashboard</span>', inr(s.oldExpPaid));
+    if (s.overOut) h += r('→ Taken more than this salary — cut from ' + esc(fmtMonth(s.overTo)) + ' salary', inr(s.overOut));
+    if (Math.abs(s.balance) > 0.009 && (s.pay || s.expPaid)) h += s.balance < 0 ? r('Extra paid', inr(-s.balance)) : r('Balance', inr(s.balance), 'neg');
+    return h;
+  }
+
   // Paid = nothing left to pay (by payments, or the advances already cover the salary).
   function slipStatus(s) {
-    if (s.balance <= 0.009 && (s.pay || s.advances > 0 || s.overOut || s.overIn)) return 'Paid';
+    if (s.balance <= 0.009 && (s.pay || s.advances > 0 || s.overOut || s.overIn || s.expPaid)) return 'Paid';
     return !s.pay ? 'Pending' : 'Partial';
   }
   function salaryFor(emp, month) {
     const mine = (t) => rows(t).filter((x) => x.employeeId === emp.id);
-    return salaryWithCarry(emp, month, { exp: mine('EmployeeExpenses'), adv: mine('SalaryAdvances'), pays: mine('SalaryPayments'), sheet: S.salarySheet, leaves: (S.leaveDays || []).filter((l) => l.employeeId === emp.id) });
+    return salaryWithCarry(emp, month, { exp: mine('EmployeeExpenses'), adv: mine('SalaryAdvances'), pays: mine('SalaryPayments'), exppays: mine('ExpensePayments'), sheet: S.salarySheet, leaves: (S.leaveDays || []).filter((l) => l.employeeId === emp.id) });
   }
 
   function salaryEmployees(month) {
@@ -964,7 +1024,7 @@
   }
 
   // Records of the same person / client / category with the same amount (and km) within 10 days.
-  const TWIN_KEY = { EmployeeExpenses: 'employeeId', SalaryAdvances: 'employeeId', ClientPayments: 'clientId', ClientWork: 'clientId', OfficeExpenses: 'category' };
+  const TWIN_KEY = { EmployeeExpenses: 'employeeId', SalaryAdvances: 'employeeId', ClientPayments: 'clientId', ClientWork: 'clientId', OfficeExpenses: 'category', ExpensePayments: 'employeeId' };
   function findTwins(table, r) {
     const key = TWIN_KEY[table];
     if (!key || !r.date || !num(r.amount)) return [];
@@ -988,9 +1048,10 @@
   function openSalaryPay(empId, month) {
     const emp = byId('Employees', empId);
     const s = salaryFor(emp, month);
-    const exp = round2(s.expenses + (s.carryIn || 0) - (s.carryOut || 0));
-    const presets = { salaryMonth: month, employeeId: empId, baseSalary: s.base, expenses: exp, advances: s.advances, deduction: s.deduction };
-    if (s.pay) openForm('SalaryPayments', Object.assign({}, s.pay, { baseSalary: s.base, expenses: exp, advances: s.advances, deduction: s.deduction }));
+    // salary only — expenses are paid with “Paid expense”
+    const adv = round2(s.advances + (s.overIn || 0));
+    const presets = { salaryMonth: month, employeeId: empId, baseSalary: s.base, expenses: 0, advances: adv, deduction: s.deduction };
+    if (s.pay) openForm('SalaryPayments', Object.assign({}, s.pay, { baseSalary: s.base, expenses: 0, advances: adv, deduction: s.deduction }));
     else openForm('SalaryPayments', null, presets);
   }
 
@@ -1126,7 +1187,7 @@
   }
 
   // The dashboard needs the Apps Script code from this same release.
-  const NEEDED_API = '2026-12-02.9';
+  const NEEDED_API = '2026-12-03.1';
   function backendNotice() {
     if (DEMO || !S.user || !canWrite()) return '';
     const v = S.apiVersion || 'old';
@@ -1628,7 +1689,7 @@
     return { lines: lines.map((l) => ({ date: l.date, text: l.text, dr: l.dr, cr: l.cr, balance: l.balance })), chainBad, grandW, grandD };
   }
 
-  const BANK_KIND = { payment: 'Client payment', site: 'Site cost', office: 'Office expense', salary: 'Salary', advance: 'Advance', ignore: 'Not counted', expense: 'Employee expense' };
+  const BANK_KIND = { payment: 'Client payment', site: 'Site cost', office: 'Office expense', salary: 'Salary', advance: 'Advance', ignore: 'Not counted', expense: 'Employee expense', exppay: 'Paid expense (conveyance)' };
 
   async function bankRunCheck() {
     const b = S.bank;
@@ -1760,7 +1821,8 @@
         { k: 'name', l: 'Employee', primary: true, v: (s) => s.emp.name, f: (s) => '<a href="#/employees/' + encodeURIComponent(s.emp.id) + '"><b>' + esc(s.emp.name) + '</b></a><div class="cell-sub">' + esc(s.emp.designation || '') + '</div>' },
         { k: 'base', l: 'Base', r: true, total: true, v: (s) => s.base, f: (s) => inr(s.base) },
         { k: 'expenses', l: '+ Expenses', r: true, total: true, v: (s) => s.expenses, f: (s) => (s.expenses ? '<span class="pos">' + inr(s.expenses) + '</span>' : '') + (s.carryOut ? '<div class="cell-sub">' + inr(s.carryOut) + ' → ' + esc(fmtMonth(s.carryTo)) + '</div>' : '') },
-        { k: 'carry', l: '+ Last month’s unpaid exp.', r: true, total: true, v: (s) => s.carryIn || 0, f: (s) => (s.carryIn ? '<span class="pos">' + inr(s.carryIn) + '</span><div class="cell-sub">from ' + esc(fmtMonth(s.carryFrom)) + '</div>' : '') },
+        { k: 'carry', l: 'Expenses due before', r: true, total: true, v: (s) => s.carryIn || 0, f: (s) => (s.carryIn > 0.5 ? '<span class="pos">' + inr(s.carryIn) + '</span><div class="cell-sub">till ' + esc(fmtMonth(s.carryFrom)) + '</div>' : s.carryIn < -0.5 ? '<span class="neg">− ' + inr(-s.carryIn) + '</span><div class="cell-sub">paid ahead</div>' : '') },
+        { k: 'exppaid', l: '− Paid expense', r: true, total: true, v: (s) => s.expPaid || 0, f: (s) => (s.expPaid ? '<span class="neg">' + inr(s.expPaid) + '</span>' : '') },
         { k: 'advances', l: '− Advances', r: true, total: true, v: (s) => s.advances, f: (s) => s.advances ? '<span class="neg">' + inr(s.advances) + '</span>' : '' },
         { k: 'leave', l: 'Leave days', r: true, total: true, plain: true, v: (s) => s.absentDays, f: (s) => s.absentDays ? esc(s.absentDays) : '' },
         { k: 'adj', l: '± Leave / other', r: true, v: (s) => s.bonus - s.deduction, f: (s) => s.bonus - s.deduction ? inr(s.bonus - s.deduction) : '' },
@@ -1800,26 +1862,35 @@
       const per = {};
       monthExp.forEach((x) => {
         const o = per[x.employeeId] = per[x.employeeId] || { id: x.employeeId, km: 0, conv: 0, other: 0, n: 0, tabs: {} };
-        if (num(x.km)) { o.km += num(x.km); o.conv += num(x.amount); } else if (x.officeCategory) o.office = (o.office || 0) + num(x.amount); else o.other += num(x.amount);
+        if (num(x.km) || /auto|cab/i.test(x.expenseType || '')) { o.km += num(x.km); o.conv += num(x.amount); } else if (x.officeCategory) o.office = (o.office || 0) + num(x.amount); else o.other += num(x.amount);
         o.n++;
         const tab = (String(x.notes || '').match(/From the "([^"]+)" tab/) || [])[1];
         if (tab) o.tabs[tab] = true;
       });
-      const sumRows = Object.values(per).map((o) => Object.assign(o, { office: o.office || 0, name: empName(o.id), total: o.conv + o.other + (o.office || 0) }));
+      const monthPaid = rows('ExpensePayments').filter((x) => x.salaryMonth === st.month);
+      monthPaid.forEach((x) => { per[x.employeeId] = per[x.employeeId] || { id: x.employeeId, km: 0, conv: 0, other: 0, n: 0, tabs: {} }; });
+      const sumRows = Object.values(per).map((o) => {
+        const emp = byId('Employees', o.id);
+        const sl = emp ? salaryFor(emp, st.month) : null;
+        return Object.assign(o, { office: o.office || 0, name: empName(o.id), total: o.conv + o.other + (o.office || 0), paid: sum(monthPaid.filter((x) => x.employeeId === o.id), 'amount'), due: sl ? round2(sl.expDue - sl.paidToExp) : 0 });
+      });
       h += '<div class="filters"><input class="input" type="month" data-filter="month" value="' + esc(st.month) + '" aria-label="Salary month">' + rangeTag(st.month) + searchFilter('salary', 'Search expenses…') +
-        selectFilter('salary', 'emp', 'All employees', emps.map((e) => [e.id, e.name])) + addBtn('EmployeeExpenses', 'Add expense', { salaryMonth: st.month }) + csvBtn('sal-exp') + '</div>';
+        selectFilter('salary', 'emp', 'All employees', emps.map((e) => [e.id, e.name])) + addBtn('EmployeeExpenses', 'Add expense', { salaryMonth: st.month }) + addBtn('ExpensePayments', 'Paid expense', { salaryMonth: st.month }) + csvBtn('sal-exp') + '</div>';
       h += '<div class="kpis">' + kpi('Total expenses', inr(sum(monthExp, 'amount')), fmtMonth(st.month)) +
-        kpi('Conveyance (bike)', inr(sumRows.reduce((a, o) => a + o.conv, 0)), sumRows.reduce((a, o) => a + o.km, 0).toLocaleString('en-IN') + ' km × ' + inr(rate)) +
+        kpi('Conveyance (bike + auto/cab)', inr(sumRows.reduce((a, o) => a + o.conv, 0)), sumRows.reduce((a, o) => a + o.km, 0).toLocaleString('en-IN') + ' km by bike × ' + inr(rate)) +
         kpi('Other expenses', inr(sumRows.reduce((a, o) => a + o.other, 0)), 'Food, cab, material…') +
+        kpi('Paid expense (conveyance)', inr(sum(monthPaid, 'amount')), plural(monthPaid.length, 'payment'), 'good') +
         kpi('Employees', String(sumRows.length), 'with expenses this month') + '</div>';
-      h += '<p class="small muted" style="margin:0 0 10px">Expenses are added to the salary of their month. Lines written in each employee’s own tab of the Google Sheet (e.g. “Divya Singh”, “Archit Conve Sheet”) come here automatically: Date · Particulars · Dr amount, or Date · KM · Rate for conveyance. Advances and salary in those tabs are skipped — they come from the Day Book.</p>';
+      h += '<p class="small muted" style="margin:0 0 10px">Expenses are a running account per employee: expenses add up, and conveyance / expense money paid to the employee (“Paid expense”, or a conveyance payment in the Day Book / bank) is taken off — what is left is paid later. Lines written in each employee’s own tab of the Google Sheet (e.g. “Divya Singh”, “Archit Conve Sheet”) come here automatically: Date · Particulars · Dr amount, or Date · KM · Rate for conveyance. Advances and salary in those tabs are skipped — they come from the Day Book.</p>';
       h += '<div class="card" style="margin-bottom:16px"><div class="card-head"><h2>Per employee · ' + esc(fmtMonth(st.month)) + '</h2></div>' + dataTable('sal-exp-sum', [
         { k: 'name', l: 'Employee', primary: true, f: (o) => '<a href="#/employees/' + encodeURIComponent(o.id) + '"><b>' + esc(o.name) + '</b></a><div class="cell-sub">' + esc(Object.keys(o.tabs).map((t) => 'Sheet: ' + t).join(', ')) + '</div>' },
         { k: 'km', l: 'KM', r: true, total: true, plain: true, v: (o) => o.km, f: (o) => o.km ? o.km.toLocaleString('en-IN') : '' },
         { k: 'conv', l: 'Conveyance', r: true, total: true, v: (o) => o.conv, f: (o) => o.conv ? inr(o.conv) : '' },
         { k: 'office', l: 'Bought for office', r: true, total: true, v: (o) => o.office, f: (o) => o.office ? inr(o.office) : '' },
         { k: 'other', l: 'Other expenses', r: true, total: true, v: (o) => o.other, f: (o) => o.other ? inr(o.other) : '' },
-        { k: 'total', l: 'Total (added to salary)', r: true, total: true, v: (o) => o.total, f: (o) => '<b>' + inr(o.total) + '</b>' },
+        { k: 'total', l: 'Expenses this month', r: true, total: true, v: (o) => o.total, f: (o) => '<b>' + inr(o.total) + '</b>' },
+        { k: 'paid', l: '− Paid (conveyance)', r: true, total: true, v: (o) => o.paid, f: (o) => o.paid ? '<span class="neg">' + inr(o.paid) + '</span>' : '' },
+        { k: 'due', l: 'Still due (all months)', r: true, total: true, v: (o) => o.due, f: (o) => (o.due < -0.5 ? '<span class="pos">' + inr(-o.due) + ' paid ahead</span>' : '<b>' + inr(o.due) + '</b>') },
       ], sumRows, { name: 'Expenses per employee', sort: { k: 'total', dir: 'desc' }, empty: 'No expenses for this month' }) + '</div>';
       h += '<div class="card">' + dataTable('sal-exp', [
         { k: 'date', l: 'Date', f: (r) => esc(fmtDate(r.date)), csv: (r) => r.date },
@@ -1828,6 +1899,7 @@
         { k: 'km', l: 'KM × rate', r: true, v: (r) => num(r.km), f: (r) => r.km ? esc(r.km) + ' × ' + inr(r.rate) : '' },
         { k: 'amount', l: 'Amount', r: true, total: true, v: (r) => num(r.amount), f: (r) => inr(r.amount) },
       ], list_, { actions: (r) => rowActions('EmployeeExpenses', r), name: 'Employee expenses ' + st.month, sort: { k: 'date', dir: 'desc' }, empty: 'No expenses for this month' }) + '</div>';
+      h += expPaysTable('sal-exppay', monthPaid.filter((x) => (!st.emp || x.employeeId === st.emp) && matchQ('salary', empName(x.employeeId), x.notes)), 'Paid expenses (conveyance) · ' + fmtMonth(st.month), true);
     } else if (st.tab === 'advances') {
       const adv = rows('SalaryAdvances').filter((a) => (st.scope === 'all' || a.salaryMonth === st.month) && (!st.emp || a.employeeId === st.emp) && matchQ('salary', empName(a.employeeId), a.notes));
       if (st.scope !== 'all') {
@@ -1894,22 +1966,11 @@
     h += ledgerCard(e, 'employee');
 
     h += '<div class="filters"><input class="input" type="month" data-filter="month" value="' + esc(month) + '" aria-label="Month">' + rangeTag(month) +
-      addBtn('EmployeeExpenses', 'Add expense', { employeeId: e.id, salaryMonth: month }) + addBtn('SalaryAdvances', 'Give advance', { employeeId: e.id, salaryMonth: month }) + '</div>';
+      addBtn('EmployeeExpenses', 'Add expense', { employeeId: e.id, salaryMonth: month }) + addBtn('ExpensePayments', 'Paid expense', { employeeId: e.id, salaryMonth: month }) + addBtn('SalaryAdvances', 'Give advance', { employeeId: e.id, salaryMonth: month }) + '</div>';
 
     const status = slipStatus(s);
     h += '<div class="two-col"><div class="card"><div class="card-head"><h2>Salary slip · ' + esc(fmtMonth(month)) + ' <span class="small muted">(' + esc(cycleLabel(month)) + ')</span></h2>' + statusBadge(status) + '</div><div class="card-body"><div class="breakdown">' +
-      '<span>Base salary' + (s.offSheet ? ' <span class="small muted">(not on the ' + esc(fmtMonth(month)) + ' Salary Sheet)</span>' : '') + '</span><span class="num">' + inr(s.base) + '</span>' +
-      '<span>+ Expenses (' + s.exp.length + ')</span><span class="num pos">' + inr(s.expenses) + '</span>' +
-      (s.carryIn ? '<span>+ Unpaid expenses of ' + esc(fmtMonth(s.carryFrom)) + '</span><span class="num pos">' + inr(s.carryIn) + '</span>' : '') +
-      '<span>− Advances (' + s.adv.length + ')</span><span class="num neg">' + inr(s.advances) + '</span>' +
-      (s.overIn ? '<span>− Taken more than ' + esc(fmtMonth(s.overFrom)) + ' salary</span><span class="num neg">' + inr(s.overIn) + '</span>' : '') +
-      (s.deduction ? '<span>− ' + (s.leaveCut ? (s.absentDays ? 'Leave / absent (' + s.absentDays + ' day' + (s.absentDays === 1 ? '' : 's') + ')' : 'Part month (as per Salary Sheet)') : 'Other deduction') + '</span><span class="num neg">' + inr(s.deduction) + '</span>' : '') +
-      (s.bonus ? '<span>+ Bonus / incentive</span><span class="num pos">' + inr(s.bonus) + '</span>' : '') +
-      '<span class="total">Net payable</span><span class="total num">' + inr(s.net) + '</span>' +
-      '<span>Paid' + (s.pay ? ' on ' + esc(fmtDate(s.pay.paidDate)) : '') + '</span><span class="num">' + inr(s.paid) + '</span>' +
-      (s.carryOut ? '<span>→ Unpaid expenses moved to ' + esc(fmtMonth(s.carryTo)) + ' salary</span><span class="num">' + inr(s.carryOut) + '</span>' : '') +
-      (s.overOut ? '<span>→ Taken more than this salary — cut from ' + esc(fmtMonth(s.overTo)) + ' salary</span><span class="num">' + inr(s.overOut) + '</span>' : '') +
-      (s.pay && Math.abs(s.balance) > 0.009 ? (s.balance < 0 ? '<span>Extra paid this month</span><span class="num">' + inr(-s.balance) + '</span>' : '<span>Balance</span><span class="num neg">' + inr(s.balance) + '</span>') : '') +
+      slipRows(s, month) +
       '</div>' + (canWrite() ? '<div style="margin-top:16px"><button class="btn ' + (s.pay ? '' : 'primary') + '" data-act="pay" data-id="' + esc(e.id) + '" data-month="' + month + '">' + icon('pay') + (s.pay ? 'Edit payment' : 'Pay salary') + '</button>' +
         // a payment typed in the dashboard (not from the Day Book) can be removed here
         (s.pay && !/\[daybook\]/.test(s.pay.notes || '') ? ' <button class="btn danger" data-act="del" data-t="SalaryPayments" data-id="' + esc(s.pay.id) + '" title="Remove this payment entry (typed in the dashboard)">' + icon('trash') + 'Delete payment</button>' : '') + '</div>' : '') +
@@ -1955,6 +2016,7 @@
       { k: 'km', l: 'Km × rate', r: true, f: (r) => r.km ? esc(r.km) + ' km × ' + inr(r.rate) : '' },
       { k: 'amount', l: 'Amount', r: true, total: true, v: (r) => num(r.amount), f: (r) => inr(r.amount) },
     ], s.exp, { actions: (r) => rowActions('EmployeeExpenses', r), sort: { k: 'date', dir: 'desc' }, empty: 'No expenses this month' }) + '</div>';
+    h += expPaysTable('emp-exppay', s.expPays, 'Paid expenses (conveyance) · ' + fmtMonth(month), false);
     h += '<h2 style="margin:8px 0 10px">Advances · ' + esc(fmtMonth(month)) + '</h2>';
     h += '<div class="card">' + dataTable('emp-adv', [
       { k: 'date', l: 'Date', primary: true, f: (r) => esc(fmtDate(r.date)) },
@@ -2991,7 +3053,7 @@
   // ---------------------------------------------------------------------------
   function mySalary(month) {
     const me = S.me;
-    return salaryWithCarry(me.employee, month, { exp: me.expenses || [], adv: me.advances || [], pays: me.payments || [], sheet: me.salarySheet, leaves: me.leaveDays || [] });
+    return salaryWithCarry(me.employee, month, { exp: me.expenses || [], adv: me.advances || [], pays: me.payments || [], exppays: me.expensePayments || [], sheet: me.salarySheet, leaves: me.leaveDays || [] });
   }
 
   function viewMe() {
@@ -3023,17 +3085,7 @@
       kpi('Net payable', inr(s.net), status === 'Paid' ? 'Paid on ' + fmtDate(s.pay.paidDate) : status === 'Partial' ? 'Balance ' + inr(s.balance) : 'Not paid yet') + '</div>';
 
     h += '<div class="two-col"><div class="card"><div class="card-head"><h2>Salary slip · ' + esc(fmtMonth(st.month)) + ' <span class="small muted">(' + esc(cycleLabel(st.month)) + ')</span></h2>' + statusBadge(status) + '</div><div class="card-body"><div class="breakdown">' +
-      '<span>Base salary</span><span class="num">' + inr(s.base) + '</span>' +
-      '<span>+ Expenses</span><span class="num pos">' + inr(s.expenses) + '</span>' +
-      (s.carryIn ? '<span>+ Unpaid expenses of ' + esc(fmtMonth(s.carryFrom)) + '</span><span class="num pos">' + inr(s.carryIn) + '</span>' : '') +
-      '<span>− Advances</span><span class="num neg">' + inr(s.advances) + '</span>' +
-      (s.overIn ? '<span>− Taken more than ' + esc(fmtMonth(s.overFrom)) + ' salary</span><span class="num neg">' + inr(s.overIn) + '</span>' : '') +
-      (s.deduction ? '<span>− ' + (s.leaveCut ? (s.absentDays ? 'Leave / absent (' + s.absentDays + ' day' + (s.absentDays === 1 ? '' : 's') + ')' : 'Part month (as per Salary Sheet)') : 'Other deduction') + '</span><span class="num neg">' + inr(s.deduction) + '</span>' : '') +
-      (s.bonus ? '<span>+ Bonus / other</span><span class="num pos">' + inr(s.bonus) + '</span>' : '') +
-      '<span class="total">Net payable</span><span class="total num">' + inr(s.net) + '</span>' +
-      '<span>Paid' + (s.pay ? ' on ' + esc(fmtDate(s.pay.paidDate)) + (s.pay.mode ? ' · ' + esc(s.pay.mode) : '') : '') + '</span><span class="num">' + inr(s.paid) + '</span>' +
-      (s.carryOut ? '<span>→ Unpaid expenses moved to ' + esc(fmtMonth(s.carryTo)) + ' salary</span><span class="num">' + inr(s.carryOut) + '</span>' : '') +
-      (s.overOut ? '<span>→ Taken more than this salary — cut from ' + esc(fmtMonth(s.overTo)) + ' salary</span><span class="num">' + inr(s.overOut) + '</span>' : '') +
+      slipRows(s, st.month, true) +
       '</div>' + (e.bankDetails ? '<p class="small muted" style="margin-bottom:0">Paid to: ' + esc(e.bankDetails) + '</p>' : '') + '</div></div>';
     const hist = [];
     for (let i = 0; i < 12; i++) {
