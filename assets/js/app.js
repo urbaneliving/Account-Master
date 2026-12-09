@@ -268,6 +268,7 @@
         { k: 'monthlySalary', l: 'Monthly salary (₹)', t: 'money', req: true },
         { k: 'perKmRate', l: 'Bike rate per km (₹)', t: 'money', hint: 'Leave blank to use company rate' },
         { k: 'status', l: 'Status', t: 'select', opts: ['Active', 'Inactive'], def: () => 'Active' },
+        { k: 'settledTill', l: 'Account clear till', t: 'month', hint: 'Salary, advances and expenses up to this month are settled with the employee — nothing before it is carried on' },
         { k: 'bankDetails', l: 'Bank / UPI details', t: 'textarea', full: true },
         { k: 'notes', l: 'Notes', t: 'textarea', full: true },
       ],
@@ -520,7 +521,10 @@
       s.paidToExp = s.paid > 0 && s.expDue > 0 ? Math.max(0, Math.min(s.expDue, round2(s.paid - Math.max(0, s.salaryPart)))) : 0;
       s.balance = round2(s.net - s.paid);
       s.carryOut = 0; s.overOut = 0;
-      if (m < cur) {
+      if (emp.settledTill && m <= emp.settledTill) {
+        // settled with the employee up to here: nothing is due and nothing moves on
+        s.cleared = emp.settledTill; s.balance = 0; expPrev = 0; overPrev = 0;
+      } else if (m < cur) {
         let expLeft = round2(s.expDue - s.paidToExp);
         let salLeft = round2(s.salaryPart - (s.paid - s.paidToExp));
         // more taken than the salary while expenses are due: one settles the other
@@ -602,12 +606,14 @@
     if (s.carryOut < -0.5) h += r('→ Paid ahead on expenses, kept for ' + esc(fmtMonth(s.carryTo)), inr(-s.carryOut));
     if (s.oldExpPaid) h += r('<span class="small muted">paid for expenses from before the dashboard</span>', inr(s.oldExpPaid));
     if (s.overOut) h += r('→ Taken more than this salary — cut from ' + esc(fmtMonth(s.overTo)) + ' salary', inr(s.overOut));
+    if (s.cleared) h += r('<span class="pos">✓ Account clear till ' + esc(fmtMonth(s.cleared)) + '</span>', '—');
     if (Math.abs(s.balance) > 0.009 && (s.pay || s.expPaid)) h += s.balance < 0 ? r('Extra paid', inr(-s.balance)) : r('Balance', inr(s.balance), 'neg');
     return h;
   }
 
   // Paid = nothing left to pay (by payments, or the advances already cover the salary).
   function slipStatus(s) {
+    if (s.cleared) return 'Paid';
     if (s.balance <= 0.009 && (s.pay || s.advances > 0 || s.overOut || s.overIn || s.expPaid)) return 'Paid';
     return !s.pay ? 'Pending' : 'Partial';
   }
@@ -1192,7 +1198,7 @@
   }
 
   // The dashboard needs the Apps Script code from this same release.
-  const NEEDED_API = '2026-12-03.1';
+  const NEEDED_API = '2026-12-09.1';
   function backendNotice() {
     if (DEMO || !S.user || !canWrite()) return '';
     const v = S.apiVersion || 'old';
