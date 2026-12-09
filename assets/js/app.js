@@ -1792,10 +1792,28 @@
       l.found = x.found; l.goesTo = x.goesTo; l.narration = x.narration;
       if (!l.remarkTouched) l.remark = x.remark || '';
       if (l.add === undefined) l.add = !x.found;
+      l.addTouched = l.addTouched || false;
       if (x.found) l.add = false;
     });
     smartSalaryRemarks(b.lines);
+    // clear lines are ticked; a line the dashboard is not sure about gets ❓ and waits for a remark
+    b.lines.forEach((l) => {
+      if (l.found || l.failed) { l.doubt = ''; return; }
+      l.doubt = l.remarkTouched ? '' : bankDoubt(l);
+      if (!l.addTouched) l.add = !l.doubt;
+    });
     b.checkedAt = Date.now();
+  }
+  // Why a missing bank line needs a person to look at it ('' = clear enough to add as it is).
+  function bankDoubt(l) {
+    const g = l.goesTo;
+    if (!g) return 'Not sorted — type who / what it is';
+    if (g.kind === 'ignore' && /no matching client rule|from an employee/i.test(g.target || '')) return 'Money in — from which client / person?';
+    if (g.kind === 'site' && /unassigned/i.test(g.target || '')) return 'Site payment — which site?';
+    if (g.kind === 'office' && /general office/i.test(g.target || '') && !l.remark) return 'Office expense — what for?';
+    if ((g.kind === 'salary' || g.kind === 'advance') && /\(₹[\d,]+ was due\)/.test(g.target || '') && l.dr > num((g.target.match(/₹([\d,]+) was due/) || [])[1].replace(/,/g, '')) * 1.5) return 'More than the salary still due — salary or advance?';
+    if (!l.remark && /\b\d{10}\b/.test(l.narration || '') && !/charges|bank/i.test(g.target || '')) return 'Payee known only by a phone number — who is it?';
+    return '';
   }
 
   // A payment to an employee: last month's salary while that salary is still due, otherwise an advance
@@ -1849,16 +1867,19 @@
     if (b.chainBad) h += '<div class="notice" style="margin-bottom:12px">⚠ ' + b.chainBad + ' line(s) could not be read cleanly (balance does not follow). Check them in the PDF.</div>';
     if (miss.length) {
       const sel = miss.filter((l) => l.add).length;
+      const doubtN = miss.filter((l) => l.doubt).length;
+      h += '<div class="notice" style="margin:0 0 12px">✅ <b>' + (miss.length - doubtN) + ' clear</b> — ticked, ready to add. ❓ <b>' + doubtN + ' need a look</b> — not ticked: type who / which site in Remark and press “Check again” (or tick it if it is fine as it is).</div>';
       h += '<div class="card" style="margin-bottom:16px"><div class="card-head"><h2>Not in the Day Book (' + miss.length + ')</h2><div class="sp">' +
         '<button class="btn sm" data-act="bank-recheck">' + icon('refresh') + 'Check again</button>' +
         '<button class="btn sm primary" data-act="bank-add"' + (sel ? '' : ' disabled') + '>' + icon('plus') + 'Add ' + sel + ' to the Day Book</button></div></div>' +
         '<p class="small muted" style="margin:0 14px 8px">Type who / which site in “Remark” (e.g. <i>Mridul Sharma ( Dwarka Site )</i>, <i>Saban Jha Salary</i>, <i>Office Rent</i>) — the sorting rules use it, and the dashboard remembers it for this UPI id / name next time. Press “Check again” to see where it will go.</p>' +
         dataTable('bank-miss', [
           { k: 'add', l: '', f: (l) => '<input type="checkbox" data-bank-add="' + ls.indexOf(l) + '"' + (l.add ? ' checked' : '') + ' aria-label="Add">' },
+          { k: 'sure', l: '', v: (l) => (l.doubt ? 0 : 1), f: (l) => (l.doubt ? '<span title="' + esc(l.doubt) + '" style="font-size:18px">❓</span>' : '<span title="Clear">✅</span>'), csv: (l) => (l.doubt ? 'CHECK: ' + l.doubt : 'clear') },
           { k: 'date', l: 'Date', f: (l) => esc(fmtDate(l.date)), csv: (l) => l.date },
           { k: 'text', l: 'Bank narration', primary: true, f: (l) => '<b>' + esc(l.narration || l.text) + '</b><div class="cell-sub">' + esc(l.text) + '</div>' },
           { k: 'remark', l: 'Remark (who / which site)', v: (l) => l.remark, f: (l) => '<input class="input" style="min-width:200px" list="bank-targets" data-bank-remark="' + ls.indexOf(l) + '" value="' + esc(l.remark || '') + '">' },
-          { k: 'goes', l: 'Goes to', v: (l) => (l.goesTo ? l.goesTo.kind : ''), f: (l) => (l.goesTo ? '<span class="badge' + (l.goesTo.kind === 'ignore' ? '' : l.goesTo.target === 'Unassigned site work' ? ' bad' : ' good') + '">' + esc(BANK_KIND[l.goesTo.kind] || l.goesTo.kind) + '</span><div class="cell-sub">' + esc(l.goesTo.target) + '</div>' : '') },
+          { k: 'goes', l: 'Goes to', v: (l) => (l.goesTo ? l.goesTo.kind : ''), f: (l) => (l.goesTo ? '<span class="badge' + (l.goesTo.kind === 'ignore' ? '' : l.goesTo.target === 'Unassigned site work' ? ' bad' : ' good') + '">' + esc(BANK_KIND[l.goesTo.kind] || l.goesTo.kind) + '</span><div class="cell-sub">' + esc(l.goesTo.target) + '</div>' : '') + (l.doubt ? '<div class="cell-sub" style="color:var(--bad)">❓ ' + esc(l.doubt) + '</div>' : '') },
           { k: 'out', l: 'Out', r: true, total: true, v: (l) => l.dr, f: (l) => (l.dr ? '<span class="neg">' + inr(l.dr) + '</span>' : '') },
           { k: 'in', l: 'In', r: true, total: true, v: (l) => l.cr, f: (l) => (l.cr ? '<span class="pos">' + inr(l.cr) + '</span>' : '') },
         ], miss, { name: 'Bank lines not in the Day Book', sort: { k: 'date', dir: 'asc' }, pageSize: 50 }) + '</div>';
@@ -1937,7 +1958,7 @@
       h += '<div class="card" style="margin-bottom:16px"><div class="card-head"><h2>' + esc(n) + ' missed (' + m.length + ')</h2></div>' +
         dataTable('missed-' + n.replace(/\W/g, ''), [
           { k: 'add', l: '', f: (l) => '<input type="checkbox" data-bank-add="' + ls.indexOf(l) + '"' + (l.add ? ' checked' : '') + ' aria-label="Add">' },
-          { k: 'mark', l: '', f: () => '🔴' },
+          { k: 'mark', l: '', f: (l) => (l.doubt ? '<span title="' + esc(l.doubt) + '">❓</span>' : '🔴') },
           { k: 'date', l: 'Date', f: (l) => esc(fmtDate(l.date)), csv: (l) => l.date },
           { k: 'text', l: 'Bank narration', primary: true, f: (l) => '<b>' + esc(l.narration || l.text) + '</b><div class="cell-sub">' + esc(l.text) + '</div>' },
           { k: 'remark', l: 'Remark (who / which site)', v: (l) => l.remark, f: (l) => '<input class="input" style="min-width:200px" list="bank-targets" data-bank-remark="' + ls.indexOf(l) + '" value="' + esc(l.remark || '') + '">' },
@@ -4596,7 +4617,7 @@
   document.addEventListener('change', (e) => { if (e.target.matches('[data-filter]') && e.target.type !== 'search') onFilter(e); });
   document.addEventListener('change', (e) => {
     if (e.target.id === 'bank-file') { bankLoadFile(e.target.files); return; }
-    if (e.target.matches('[data-bank-add]') && S.bank) { S.bank.lines[Number(e.target.dataset.bankAdd)].add = e.target.checked; renderPage(); }
+    if (e.target.matches('[data-bank-add]') && S.bank) { const l = S.bank.lines[Number(e.target.dataset.bankAdd)]; l.add = e.target.checked; l.addTouched = true; renderPage(); }
   });
   document.addEventListener('change', async (e) => {
     if (!e.target.matches('[data-pay-month]')) return;
