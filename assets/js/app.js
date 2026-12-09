@@ -1235,12 +1235,13 @@
     ['clients', 'Clients', 'clients', false],
     ['office', 'Office expenses', 'office', true],
     ['bank', 'Bank check', 'pay', true],
+    ['missed', 'Missed entries', 'pay', true],
     ['salary', 'Employees & salary', 'salary', true],
     ['attendance', 'Attendance', 'attendance', false],
     ['sheet', 'Sheet data', 'sheet', true],
     ['settings', 'Settings', 'settings', false],
   ];
-  const ACCOUNT_PAGES = ['dashboard', 'office', 'salary', 'employees', 'expenses', 'sheet', 'bank'];
+  const ACCOUNT_PAGES = ['dashboard', 'office', 'salary', 'employees', 'expenses', 'sheet', 'bank', 'missed'];
   const homePage = () => (seesAccounts() ? 'dashboard' : 'me');
 
   function route() {
@@ -1296,7 +1297,7 @@
     if (ACCOUNT_PAGES.includes(r.page) && !seesAccounts()) { location.replace('#/' + homePage()); r = route(); }
     document.body.classList.remove('print-estimate');
     $$('.nav a').forEach((a) => a.classList.toggle('active', a.dataset.nav === r.page || ((r.page === 'employees' || r.page === 'expenses') && a.dataset.nav === 'salary')));
-    const views = { dashboard: viewDashboard, clients: r.id ? viewClient : viewClients, office: viewOffice, salary: viewSalary, employees: viewEmployee, bank: viewBank, expenses: () => { ui('salary').tab = 'expenses'; return viewSalary(); }, sheet: viewSheet, settings: viewSettings, estimates: viewEstimates, attendance: viewAttendance, me: viewMe };
+    const views = { dashboard: viewDashboard, clients: r.id ? viewClient : viewClients, office: viewOffice, salary: viewSalary, employees: viewEmployee, bank: viewBank, missed: viewMissed, expenses: () => { ui('salary').tab = 'expenses'; return viewSalary(); }, sheet: viewSheet, settings: viewSettings, estimates: viewEstimates, attendance: viewAttendance, me: viewMe };
     const fn = views[r.page] || views[homePage()];
     try {
       page.innerHTML = backendNotice() + fn(r.id);
@@ -1872,6 +1873,75 @@
         { k: 'amt', l: 'Amount', r: true, v: (l) => l.dr || l.cr, f: (l) => (l.dr ? '<span class="neg">−' + inr(l.dr) + '</span>' : '<span class="pos">+' + inr(l.cr) + '</span>') },
       ], found, { name: 'Bank lines in the Day Book', sort: { k: 'date', dir: 'asc' }, pageSize: 50 }) + '</details>';
     }
+    return h;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Missed entries: bank lines missing from the Day Book, split by the accountant
+  // who was on duty that day. Periods are kept in this browser only.
+  // ---------------------------------------------------------------------------
+  const MISSED_KEY = 'ul.missedPeriods';
+  const MISSED_DEFAULT = [{ name: 'Lata', from: '2026-04-01', to: '2026-09-22' }, { name: 'Prem', from: '2026-09-27', to: '2026-11-09' }];
+  function missedPeriods() {
+    try { const p = JSON.parse(localStorage.getItem(MISSED_KEY)); if (Array.isArray(p) && p.length) return p; } catch (e) { /* default */ }
+    return MISSED_DEFAULT;
+  }
+  function missedWho(date) {
+    const p = missedPeriods().find((x) => x.name && date >= x.from && date <= x.to);
+    return p ? p.name : 'No accountant';
+  }
+  // A failed UPI: the bank takes the money and gives it back the same day (UPIFED reversal). Both lines are left out.
+  function failedUpi(ls) {
+    const out = new Set();
+    ls.forEach((c, i) => {
+      if (!c.cr || !/UPIFED/i.test(c.text)) return;
+      const ref = (c.text.match(/\d{10,}/) || [])[0];
+      const cand = ls.map((d, j) => j).filter((j) => !out.has(j) && ls[j].dr && Math.abs(ls[j].dr - c.cr) < 0.01 && ls[j].date === c.date && j !== i);
+      const j = cand.find((k) => ref && ls[k].text.includes(ref)) ?? cand[0];
+      if (j !== undefined) { out.add(i); out.add(j); }
+    });
+    return out;
+  }
+
+  function viewMissed() {
+    if (!canWrite()) return '<div class="empty">Only Admin and Accountant can use this page.</div>';
+    const b = S.bank;
+    let h = pageHead('Missed entries', 'Bank lines missing from the Day Book, by the accountant on duty that day', '');
+    h += '<div class="card" style="margin-bottom:16px"><div class="card-body" style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">' +
+      '<label class="btn primary" style="cursor:pointer">' + icon('plus') + (b ? 'Upload another statement' : 'Upload bank statement (PDF)') + '<input type="file" id="bank-file" accept="application/pdf,.pdf" hidden></label>' +
+      missedPeriods().map((p, i) => '<span class="small" style="display:flex;gap:6px;align-items:center">' + '<input class="input" style="width:90px" data-missed-p="' + i + '|name" value="' + esc(p.name) + '"> ' +
+        '<input class="input" style="width:150px" type="date" data-missed-p="' + i + '|from" value="' + esc(p.from) + '"> – <input class="input" style="width:150px" type="date" data-missed-p="' + i + '|to" value="' + esc(p.to) + '"></span>').join('') +
+      '</div></div>';
+    if (!b) return h + '<div class="empty">No statement loaded yet.</div>';
+    if (b.loading) return h + '<div class="empty">' + esc(b.loading) + '</div>';
+    const ls = b.lines;
+    const failed = failedUpi(ls);
+    failed.forEach((i) => { ls[i].add = false; });
+    const miss = ls.filter((l, i) => !l.found && !failed.has(i));
+    const names = missedPeriods().map((p) => p.name).concat('No accountant');
+    h += '<div class="kpis">' + names.map((n) => {
+      const m = miss.filter((l) => missedWho(l.date) === n);
+      return kpi(esc(n) + ' missed', String(m.length), inr(sum(m, 'dr')) + ' out · ' + inr(sum(m, 'cr')) + ' in', m.length && n !== 'No accountant' ? 'bad' : '');
+    }).join('') + kpi('Failed UPI (left out)', String(failed.size / 2), 'paid and returned the same day') + '</div>';
+    const sel = miss.filter((l) => l.add).length;
+    h += '<div style="display:flex;gap:8px;margin-bottom:12px"><button class="btn sm" data-act="bank-recheck">' + icon('refresh') + 'Check again</button>' +
+      '<button class="btn sm primary" data-act="bank-add"' + (sel ? '' : ' disabled') + '>' + icon('plus') + 'Add ' + sel + ' to the Day Book</button></div>';
+    names.forEach((n) => {
+      const m = miss.filter((l) => missedWho(l.date) === n);
+      if (!m.length) return;
+      h += '<div class="card" style="margin-bottom:16px"><div class="card-head"><h2>' + esc(n) + ' missed (' + m.length + ')</h2></div>' +
+        dataTable('missed-' + n.replace(/\W/g, ''), [
+          { k: 'add', l: '', f: (l) => '<input type="checkbox" data-bank-add="' + ls.indexOf(l) + '"' + (l.add ? ' checked' : '') + ' aria-label="Add">' },
+          { k: 'mark', l: '', f: () => '🔴' },
+          { k: 'date', l: 'Date', f: (l) => esc(fmtDate(l.date)), csv: (l) => l.date },
+          { k: 'text', l: 'Bank narration', primary: true, f: (l) => '<b>' + esc(l.narration || l.text) + '</b><div class="cell-sub">' + esc(l.text) + '</div>' },
+          { k: 'remark', l: 'Remark (who / which site)', v: (l) => l.remark, f: (l) => '<input class="input" style="min-width:200px" list="bank-targets" data-bank-remark="' + ls.indexOf(l) + '" value="' + esc(l.remark || '') + '">' },
+          { k: 'out', l: 'Out', r: true, total: true, v: (l) => l.dr, f: (l) => (l.dr ? '<span class="neg">' + inr(l.dr) + '</span>' : '') },
+          { k: 'in', l: 'In', r: true, total: true, v: (l) => l.cr, f: (l) => (l.cr ? '<span class="pos">' + inr(l.cr) + '</span>' : '') },
+        ], m, { name: n + ' missed entries', sort: { k: 'date', dir: 'asc' }, pageSize: 50 }) + '</div>';
+    });
+    if (!miss.length) h += '<div class="notice">✓ Nothing missed in this statement.</div>';
+    h += '<datalist id="bank-targets">' + rows('Clients').map((c) => '<option value="' + esc(c.name) + '">').join('') + rows('Employees').map((e) => '<option value="' + esc(e.name + ' Salary') + '"><option value="' + esc(e.name + ' Advance') + '">').join('') + list('officeCategories').map((c) => '<option value="' + esc(c) + '">').join('') + '</datalist>';
     return h;
   }
 
@@ -4512,6 +4582,12 @@
   });
   document.addEventListener('input', (e) => {
     if (e.target.matches('[data-bank-remark]') && S.bank) { const l = S.bank.lines[Number(e.target.dataset.bankRemark)]; l.remark = e.target.value; l.remarkTouched = true; }
+  });
+  document.addEventListener('change', (e) => {
+    if (!e.target.matches('[data-missed-p]')) return;
+    const [i, k] = e.target.dataset.missedP.split('|');
+    const p = missedPeriods().map((x) => Object.assign({}, x));
+    p[i][k] = e.target.value; localStorage.setItem(MISSED_KEY, JSON.stringify(p)); renderPage();
   });
   document.addEventListener('change', (e) => { if (e.target.matches('[data-act-change=sheet-tab]')) { ui('sheet').q = ''; loadSheetTab(e.target.value); } });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && $('#modal-root').innerHTML) closeModal(); });
