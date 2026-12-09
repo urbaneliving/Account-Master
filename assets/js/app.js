@@ -1827,20 +1827,25 @@
     const b = S.bank;
     let h = pageHead('Bank check', 'Upload the bank statement — every line is matched with the Day Book, and the missing ones can be added in one click', '');
     h += '<div class="card" style="margin-bottom:16px"><div class="card-body" style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">' +
-      '<label class="btn primary" style="cursor:pointer">' + icon('plus') + (b ? 'Upload another statement' : 'Upload bank statement (PDF)') + '<input type="file" id="bank-file" accept="application/pdf,.pdf" hidden></label>' +
-      '<span class="small muted">The PDF is read in your browser. Nothing is saved until you press “Add to the Day Book”.</span></div></div>';
+      '<label class="btn primary" style="cursor:pointer">' + icon('plus') + (b ? 'Upload another statement' : 'Upload bank statement (PDF)') + '<input type="file" id="bank-file" accept="application/pdf,.pdf" multiple hidden></label>' +
+      '<span class="small muted">Choose one or many PDFs at once (e.g. April to December). They are read in your browser; nothing is saved until you press “Add to the Day Book”.</span></div></div>';
     if (!b) return h + '<div class="empty">No statement loaded yet.</div>';
     if (b.loading) return h + '<div class="empty">' + esc(b.loading) + '</div>';
     const ls = b.lines;
     const W = round2(sum(ls, 'dr')), D = round2(sum(ls, 'cr'));
-    const okTotals = b.grandW === null || (Math.abs(b.grandW - W) < 0.02 && Math.abs(b.grandD - D) < 0.02);
-    const miss = ls.filter((l) => !l.found), found = ls.filter((l) => l.found);
+    const okTotals = (b.files || []).every((f) => f.ok);
+    const failedN = ls.filter((l) => l.failed).length;
+    const miss = ls.filter((l) => !l.found && !l.failed), found = ls.filter((l) => l.found);
+    if ((b.files || []).length > 1) {
+      h += '<div class="small muted" style="margin:0 0 10px">' + b.files.map((f) => (f.ok ? '✓ ' : '⚠ ') + esc(fmtDate(f.from)) + ' – ' + esc(fmtDate(f.to)) + ' (' + f.n + ')').join(' · ') + ' — lines that two statements share are counted once.</div>';
+    }
     h += '<div class="kpis">' +
       kpi('Bank lines', String(ls.length), esc(b.name) + (ls.length ? ' · ' + fmtDate(ls[0].date) + ' – ' + fmtDate(ls[ls.length - 1].date) : '')) +
-      kpi('Money out', inr(W), b.grandW !== null ? (okTotals ? '✓ matches the statement total' : '⚠ statement total ' + inr(b.grandW)) : '', okTotals ? '' : 'bad') +
-      kpi('Money in', inr(D), b.grandD !== null ? (okTotals ? '✓ matches the statement total' : '⚠ statement total ' + inr(b.grandD)) : '', okTotals ? 'good' : 'bad') +
+      kpi('Money out', inr(W), okTotals ? '✓ matches the statement total' + ((b.files || []).length > 1 ? 's' : '') : '⚠ a statement total does not match', okTotals ? '' : 'bad') +
+      kpi('Money in', inr(D), okTotals ? '✓ matches the statement total' + ((b.files || []).length > 1 ? 's' : '') : '⚠ a statement total does not match', okTotals ? 'good' : 'bad') +
       kpi('Already in the Day Book', String(found.length), b.checkedAt ? 'same amount, within 4 days' : 'checking…', 'good') +
-      kpi('Missing from the Day Book', String(miss.length), inr(sum(miss, 'dr')) + ' out · ' + inr(sum(miss, 'cr')) + ' in', miss.length ? 'bad' : 'good') + '</div>';
+      kpi('Missing from the Day Book', String(miss.length), inr(sum(miss, 'dr')) + ' out · ' + inr(sum(miss, 'cr')) + ' in', miss.length ? 'bad' : 'good') +
+      (failedN ? kpi('Failed UPI (left out)', String(failedN / 2), 'paid and returned the same day') : '') + '</div>';
     if (b.chainBad) h += '<div class="notice" style="margin-bottom:12px">⚠ ' + b.chainBad + ' line(s) could not be read cleanly (balance does not follow). Check them in the PDF.</div>';
     if (miss.length) {
       const sel = miss.filter((l) => l.add).length;
@@ -1908,7 +1913,7 @@
     const b = S.bank;
     let h = pageHead('Missed entries', 'Bank lines missing from the Day Book, by the accountant on duty that day', '');
     h += '<div class="card" style="margin-bottom:16px"><div class="card-body" style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">' +
-      '<label class="btn primary" style="cursor:pointer">' + icon('plus') + (b ? 'Upload another statement' : 'Upload bank statement (PDF)') + '<input type="file" id="bank-file" accept="application/pdf,.pdf" hidden></label>' +
+      '<label class="btn primary" style="cursor:pointer">' + icon('plus') + (b ? 'Upload another statement' : 'Upload bank statement (PDF)') + '<input type="file" id="bank-file" accept="application/pdf,.pdf" multiple hidden></label>' +
       missedPeriods().map((p, i) => '<span class="small" style="display:flex;gap:6px;align-items:center">' + '<input class="input" style="width:90px" data-missed-p="' + i + '|name" value="' + esc(p.name) + '"> ' +
         '<input class="input" style="width:150px" type="date" data-missed-p="' + i + '|from" value="' + esc(p.from) + '"> – <input class="input" style="width:150px" type="date" data-missed-p="' + i + '|to" value="' + esc(p.to) + '"></span>').join('') +
       '</div></div>';
@@ -1945,20 +1950,37 @@
     return h;
   }
 
-  async function bankLoadFile(file) {
-    if (!file) return;
-    S.bank = { name: file.name, lines: [], loading: 'Reading ' + file.name + '…' };
+  // One or many statements (e.g. April to December): read each, check each against its own totals,
+  // join them without the lines that two statements share, and leave out failed UPIs (paid and returned).
+  async function bankLoadFile(files) {
+    files = Array.from(files && files.length !== undefined ? files : [files]).filter(Boolean);
+    if (!files.length) return;
+    S.bank = { name: files.length > 1 ? files.length + ' statements' : files[0].name, lines: [], loading: 'Reading ' + files.length + ' statement' + (files.length > 1 ? 's' : '') + '…' };
     renderPage();
     try {
-      const st = await readStatementPdf(file);
-      if (!st.lines.length) throw new Error((st.error ? st.error + '. ' : '') + 'Is this the bank statement (with Date, Particulars, Withdrawals, Deposits, Balance)?');
-      S.bank = { name: file.name, lines: st.lines, grandW: st.grandW, grandD: st.grandD, chainBad: st.chainBad, loading: 'Matching ' + st.lines.length + ' lines with the Day Book…' };
+      const seen = new Set(), lines = [], info = [];
+      let chainBad = 0;
+      for (const f of files) {
+        S.bank.loading = 'Reading ' + f.name + '…'; renderPage();
+        const st = await readStatementPdf(f);
+        if (!st.lines.length) throw new Error(f.name + ': ' + (st.error ? st.error + '. ' : '') + 'Is this the bank statement (with Date, Particulars, Withdrawals, Deposits, Balance)?');
+        const W = round2(sum(st.lines, 'dr')), Dp = round2(sum(st.lines, 'cr'));
+        info.push({ name: f.name, from: st.lines[0].date, to: st.lines[st.lines.length - 1].date, n: st.lines.length, ok: st.grandW === null || (Math.abs(st.grandW - W) < 0.02 && Math.abs(st.grandD - Dp) < 0.02) });
+        chainBad += st.chainBad || 0;
+        st.lines.forEach((l) => { const k = [l.date, l.dr, l.cr, l.text.replace(/\s+/g, '')].join('|'); if (!seen.has(k)) { seen.add(k); lines.push(l); } });
+      }
+      lines.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+      const one = files.length === 1;
+      S.bank = { name: one ? files[0].name : files.length + ' statements', files: info, lines: lines, grandW: one ? null : null, grandD: null, chainBad: chainBad, loading: 'Matching ' + lines.length + ' lines with the Day Book…' };
+      if (one) { const st0 = info[0]; S.bank.allOk = st0.ok; }
       renderPage();
       await bankRunCheck();
+      failedUpi(S.bank.lines).forEach((i) => { S.bank.lines[i].failed = true; S.bank.lines[i].add = false; });
       S.bank.loading = '';
     } catch (e) { toast(e.message, true); S.bank = null; }
     renderPage();
   }
+
 
   // ---------------------------------------------------------------------------
   // Employees & salary
@@ -4573,7 +4595,7 @@
   window.addEventListener('beforeunload', (e) => { if (S.est && S.est.editing && S.est.dirty) { e.preventDefault(); e.returnValue = ''; } });
   document.addEventListener('change', (e) => { if (e.target.matches('[data-filter]') && e.target.type !== 'search') onFilter(e); });
   document.addEventListener('change', (e) => {
-    if (e.target.id === 'bank-file') { bankLoadFile(e.target.files[0]); return; }
+    if (e.target.id === 'bank-file') { bankLoadFile(e.target.files); return; }
     if (e.target.matches('[data-bank-add]') && S.bank) { S.bank.lines[Number(e.target.dataset.bankAdd)].add = e.target.checked; renderPage(); }
   });
   document.addEventListener('change', async (e) => {
