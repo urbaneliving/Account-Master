@@ -633,7 +633,18 @@
   }
 
   // Employee expenses that were bought for the office.
-  const officePurchases = () => rows('EmployeeExpenses').filter((x) => x.officeCategory);
+  // Something an employee bought for the office with their own money (tea, milk, stationery…): an office cost,
+  // counted once — repaying the employee later is not a second cost. The category is guessed when left blank.
+  function officeCatOf(x) {
+    if (x.officeCategory) return x.officeCategory;
+    if (num(x.km) || /auto|cab|bike|travel|fuel|petrol|bus|train|site/i.test(x.expenseType || '')) return '';
+    const t = [x.expenseType, x.fromTo, x.notes].join(' ').toLowerCase();
+    const cats = ((S.settings || {}).lists || {}).officeCategories || [];
+    const pick = (re, name) => (re.test(t) ? cats.find((c) => c.toLowerCase() === name.toLowerCase()) || name : '');
+    return pick(/\btea\b|coffe|milk|sugar|biscu|chai|\bcups?\b/, 'Tea / Coffee / Milk / Sugar') || pick(/water/, 'Water Bottle') ||
+      pick(/stationer|\bpens?\b|paper|printing/, 'Stationery') || pick(/clean|phenyl|broom|harpic/, 'Cleaning') || '';
+  }
+  const officePurchases = () => rows('EmployeeExpenses').filter((x) => officeCatOf(x));
   function officePurchaseStatus(x) {
     const pay = rows('SalaryPayments').find((p) => p.employeeId === x.employeeId && p.salaryMonth === x.salaryMonth);
     return pay && num(pay.paidAmount) > 0 ? 'Repaid with ' + fmtMonth(x.salaryMonth) + ' salary' : 'To repay with ' + fmtMonth(x.salaryMonth) + ' salary';
@@ -1011,6 +1022,24 @@
         if (def.beforeSave) def.beforeSave(out);
         // The dashboard is where work happens: stop a second copy of the same entry before it is saved.
         const changed = isNew || num(out.amount) !== num(rec.amount) || out.date !== rec.date;
+        // a date in the future is usually a typo (15 Dec for 15 Nov)
+        if (changed && out.date && out.date > today() && form.dataset.futureOk !== out.date) {
+          form.dataset.futureOk = out.date;
+          throw new Error('The date ' + fmtDate(out.date) + ' is in the future — is it right? Press ' + (isNew ? 'Add' : 'Save') + ' again to keep it.');
+        }
+        // the same office purchase entered as an office expense AND as an employee's expense
+        if (changed && (table === 'OfficeExpenses' || (table === 'EmployeeExpenses' && officeCatOf(out))) && form.dataset.officeOk !== out.date + out.amount) {
+          const t0 = new Date(out.date + 'T00:00:00').getTime();
+          const near = (x) => x.id !== out.id && Math.abs(num(x.amount) - num(out.amount)) < 0.5 && x.date && Math.abs(new Date(x.date + 'T00:00:00').getTime() - t0) <= 10 * 864e5;
+          const other = table === 'OfficeExpenses' ? officePurchases().filter(near) : rows('OfficeExpenses').filter(near);
+          if (other.length) {
+            form.dataset.officeOk = out.date + out.amount;
+            const o = other[0];
+            throw new Error(table === 'OfficeExpenses'
+              ? 'Already entered as bought by ' + empName(o.employeeId) + ' (' + fmtDate(o.date) + ', ' + inr(o.amount) + ') — it counts in office costs from there; paying the employee back is not a second cost. Press Add again only if this is a different purchase.'
+              : 'Already entered as an office expense (' + fmtDate(o.date) + ', ' + inr(o.amount) + ' · ' + (o.description || o.category) + ') — counted twice in office costs if both stay. Press ' + (isNew ? 'Add' : 'Save') + ' again only if it is a different purchase.');
+          }
+        }
         const twins = changed ? findTwins(table, out) : [];
         const sig = JSON.stringify([table, out.amount, out.date, out.employeeId || out.clientId || out.category, out.km]);
         if (twins.length && form.dataset.dupOk !== sig) {
@@ -1568,7 +1597,7 @@
     const st = ui('office');
     const p = periodRange(st);
     // Office things bought by employees with their own money are listed too (paid back with salary).
-    const byEmp = officePurchases().map((x) => ({ id: x.id, _emp: true, date: x.date, category: x.officeCategory, description: x.fromTo || x.notes, paidTo: 'Bought by ' + empName(x.employeeId), mode: officePurchaseStatus(x), amount: x.amount, createdBy: x.createdBy }));
+    const byEmp = officePurchases().map((x) => ({ id: x.id, _emp: true, date: x.date, category: officeCatOf(x), description: x.fromTo || x.notes, paidTo: 'Bought by ' + empName(x.employeeId), mode: officePurchaseStatus(x), amount: x.amount, createdBy: x.createdBy }));
     const inPeriod = rows('OfficeExpenses').concat(byEmp).filter((r) => inRange(r.date, p));
     const filtered = inPeriod.filter((r) => (!st.category || r.category === st.category) && (!st.mode || r.mode === st.mode || (st.mode === '__emp' && r._emp)) &&
       matchQ('office', r.category, r.description, r.paidTo, r.billNo, r.notes));
@@ -1577,6 +1606,17 @@
     inPeriod.forEach((r) => { byCat[r.category] = (byCat[r.category] || 0) + num(r.amount); });
 
     let h = pageHead('Office expenses', 'Rent, electricity, water, tea / coffee and other office spending', csvBtn('office') + addBtn('OfficeExpenses', 'Add expense'));
+    // the same purchase entered twice: as an office expense and as an employee's expense
+    const dupOffice = [];
+    rows('OfficeExpenses').filter((r) => inRange(r.date, p)).forEach((r) => {
+      const t0 = new Date(r.date + 'T00:00:00').getTime();
+      const twin = officePurchases().find((x) => Math.abs(num(x.amount) - num(r.amount)) < 0.5 && x.date && Math.abs(new Date(x.date + 'T00:00:00').getTime() - t0) <= 10 * 864e5);
+      if (twin) dupOffice.push([r, twin]);
+    });
+    if (dupOffice.length) {
+      h += '<div class="notice" style="margin:0 0 12px"><b>⚠ Counted twice? ' + inr(sum(dupOffice.map((d) => d[0]), 'amount')) + '</b> — these are entered as an office expense and also as bought by an employee. The cost counts once: keep the employee’s entry (so they are repaid) and delete the office expense, or the other way round if the company paid the shop.<ul style="margin:6px 0 0;padding-left:18px">' +
+        dupOffice.map((d) => '<li>' + esc(fmtDate(d[0].date)) + ' · ' + inr(d[0].amount) + ' · ' + esc(d[0].description || d[0].category) + ' — and bought by ' + esc(empName(d[1].employeeId)) + ' on ' + esc(fmtDate(d[1].date)) + '</li>').join('') + '</ul></div>';
+    }
     h += '<div class="filters">' + periodControls('office') + searchFilter('office', 'Search…') +
       selectFilter('office', 'category', 'All categories', list('officeCategories')) + selectFilter('office', 'mode', 'All modes', [['__emp', 'Bought by employees']].concat(list('paymentModes').map((m) => [m, m]))) + '</div>';
     h += '<div class="chips"><div class="chip"><span class="k">Total</span><span class="v num">' + inr(sum(inPeriod, 'amount')) + '</span></div>' +
@@ -1873,7 +1913,7 @@
       const per = {};
       monthExp.forEach((x) => {
         const o = per[x.employeeId] = per[x.employeeId] || { id: x.employeeId, km: 0, conv: 0, other: 0, n: 0, tabs: {} };
-        if (num(x.km) || /auto|cab/i.test(x.expenseType || '')) { o.km += num(x.km); o.conv += num(x.amount); } else if (x.officeCategory) o.office = (o.office || 0) + num(x.amount); else o.other += num(x.amount);
+        if (num(x.km) || /auto|cab/i.test(x.expenseType || '')) { o.km += num(x.km); o.conv += num(x.amount); } else if (officeCatOf(x)) o.office = (o.office || 0) + num(x.amount); else o.other += num(x.amount);
         o.n++;
         const tab = (String(x.notes || '').match(/From the "([^"]+)" tab/) || [])[1];
         if (tab) o.tabs[tab] = true;
