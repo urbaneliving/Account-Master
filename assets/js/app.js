@@ -573,6 +573,41 @@
     return h;
   }
 
+  // Expenses entered twice for one employee. Returns [extra copy, the one kept, why]:
+  //  - typed in the dashboard and also read from the employee's sheet tab (dates often differ a little) → the typed copy
+  //  - typed twice: same amount, km and words, within 10 days or the same day one month off (15 Nov / 15 Dec) → the later one
+  function expenseDups(empId) {
+    const all = rows('EmployeeExpenses').filter((x) => (!empId || x.employeeId === empId) && x.date);
+    const isTab = (x) => /\[daybook\]/.test(x.notes || '');
+    const days = (p, q) => Math.abs(new Date(p + 'T00:00:00') - new Date(q + 'T00:00:00')) / 864e5;
+    const words = (x) => String([x.fromTo, String(x.notes || '').replace(/\[daybook\].*/, '')].join(' ')).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+    const same = (a, b) => a.employeeId === b.employeeId && Math.abs(num(a.amount) - num(b.amount)) < 0.5 && String(num(a.km) || '') === String(num(b.km) || '');
+    const out = [], used = new Set();
+    all.filter((t) => !isTab(t)).forEach((t) => {
+      const twin = all.find((x) => isTab(x) && !used.has(x.id) && same(x, t) && days(x.date, t.date) <= 10);
+      if (twin) { used.add(twin.id); used.add(t.id); out.push([t, twin, 'also in the sheet tab (' + fmtDate(twin.date) + ')']); }
+    });
+    const typed = all.filter((t) => !isTab(t) && !used.has(t.id)).sort((a, b) => (a.date < b.date ? -1 : 1));
+    typed.forEach((t, i) => {
+      if (used.has(t.id)) return;
+      typed.slice(i + 1).forEach((u) => {
+        if (used.has(u.id) || used.has(t.id) || !same(t, u)) return;
+        const wt = words(t), wu = words(u);
+        const sameWords = wt && wt === wu;
+        const monthOff = t.date.slice(8) === u.date.slice(8) && days(t.date, u.date) <= 62;
+        if ((sameWords && (days(t.date, u.date) <= 10 || monthOff)) || (t.date === u.date && (sameWords || !wt || !wu))) {
+          used.add(u.id); out.push([u, t, (monthOff && t.date !== u.date ? 'same as ' + fmtDate(t.date) + ' — month typed wrong?' : 'same as ' + fmtDate(t.date))]);
+        }
+      });
+    });
+    return out;
+  }
+  function dupNotice(dups, withName) {
+    return '<div class="notice" style="margin:0 0 12px"><b>⚠ Entered twice: ' + inr(sum(dups.map((d) => d[0]), 'amount')) + '</b> — delete the extra copy so nothing is counted twice:<ul style="margin:6px 0 0;padding-left:18px">' +
+      dups.map((d) => '<li style="margin-bottom:4px">' + (withName ? '<b>' + esc(empName(d[0].employeeId)) + '</b> · ' : '') + esc(fmtDate(d[0].date)) + ' · ' + inr(d[0].amount) + (num(d[0].km) ? ' · ' + d[0].km + ' km' : '') + ' · ' + esc([d[0].expenseType, d[0].fromTo].filter(Boolean).join(' — ').slice(0, 60)) +
+        ' <span class="small muted">(' + esc(d[2]) + ')</span>' + (canWrite() ? ' <button class="btn sm danger" data-act="del" data-t="EmployeeExpenses" data-id="' + esc(d[0].id) + '">' + icon('trash') + 'Delete this copy</button>' : '') + '</li>').join('') + '</ul></div>';
+  }
+
   // Conveyance / expense payments to employees.
   function expPaysTable(id, list, title, withName) {
     return '<h2 style="margin:16px 0 10px">' + esc(title) + '</h2><div class="card" style="margin-bottom:16px">' + dataTable(id, [
@@ -1228,13 +1263,16 @@
 
   // The dashboard needs the Apps Script code from this same release.
   const NEEDED_API = '2026-12-09.1';
+  const MIN_API = '2026-12-03.1'; // older than this: data would not load correctly
   function backendNotice() {
     if (DEMO || !S.user || !canWrite()) return '';
     const v = S.apiVersion || 'old';
     let h = '';
-    if (!S.apiVersion || S.apiVersion < NEEDED_API) {
+    if (!S.apiVersion || S.apiVersion < MIN_API) {
       h += '<div class="notice" style="margin:0 0 16px;border-color:#c00000"><b>Apps Script code is old (' + esc(v) + ').</b> Data from the Day Book will not load until it is updated: ' +
         'Google Sheet → Extensions → Apps Script → paste the new Code.gs → Save → Deploy → Manage deployments → ✏️ → Version: <b>New version</b> → Deploy. Then press Ctrl+Shift+R here.</div>';
+    } else if (S.apiVersion < NEEDED_API) {
+      h += '<div class="small muted" style="margin:0 0 12px">A newer Code.gs (' + esc(NEEDED_API) + ') is available — everything works; only the newest options (e.g. “Account clear till”) need it. Paste it and deploy a New version when convenient.</div>';
     } else if (!rows('Clients').length || (S.settings.mirror || {}).lastError) {
       const m = S.settings.mirror || {};
       h += '<div class="notice" style="margin:0 0 16px;display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap"><div><b>' + (m.lastError ? 'Last Day Book sync failed: ' + esc(m.lastError) : 'No data from the Day Book yet.') + '</b>' +
@@ -1932,6 +1970,8 @@
         kpi('Other expenses', inr(sumRows.reduce((a, o) => a + o.other, 0)), 'Food, cab, material…') +
         kpi('Paid expense (conveyance)', inr(sum(monthPaid, 'amount')), plural(monthPaid.length, 'payment'), 'good') +
         kpi('Employees', String(sumRows.length), 'with expenses this month') + '</div>';
+      const allDups = expenseDups(st.emp || '');
+      if (allDups.length) h += dupNotice(allDups, true);
       h += '<p class="small muted" style="margin:0 0 10px">Expenses are a running account per employee: expenses add up, and conveyance / expense money paid to the employee (“Paid expense”, or a conveyance payment in the Day Book / bank) is taken off — what is left is paid later. Lines written in each employee’s own tab of the Google Sheet (e.g. “Divya Singh”, “Archit Conve Sheet”) come here automatically: Date · Particulars · Dr amount, or Date · KM · Rate for conveyance. Advances and salary in those tabs are skipped — they come from the Day Book.</p>';
       h += '<div class="card" style="margin-bottom:16px"><div class="card-head"><h2>Per employee · ' + esc(fmtMonth(st.month)) + '</h2></div>' + dataTable('sal-exp-sum', [
         { k: 'name', l: 'Employee', primary: true, f: (o) => '<a href="#/employees/' + encodeURIComponent(o.id) + '"><b>' + esc(o.name) + '</b></a><div class="cell-sub">' + esc(Object.keys(o.tabs).map((t) => 'Sheet: ' + t).join(', ')) + '</div>' },
@@ -2056,20 +2096,9 @@
 
     h += paymentsTable('emp-pays', (S.salaryLines || []).filter((x) => x.employeeId === e.id), month);
     h += '<h2 style="margin:8px 0 10px">Expenses · ' + esc(fmtMonth(month)) + '</h2>';
-    // The same trip typed in the dashboard AND written in the employee's sheet tab (dates often differ a little)
-    const allExp = rows('EmployeeExpenses').filter((x) => x.employeeId === e.id);
-    const fromTab = allExp.filter((x) => /\[daybook\]/.test(x.notes || ''));
-    const typed = allExp.filter((x) => !/\[daybook\]/.test(x.notes || ''));
-    const dayGap = (p, q) => Math.abs(new Date(p + 'T00:00:00') - new Date(q + 'T00:00:00')) / 864e5;
-    const dups = [];
-    typed.forEach((t) => {
-      const twin = fromTab.find((x) => num(x.amount) === num(t.amount) && String(num(x.km) || '') === String(num(t.km) || '') && dayGap(x.date, t.date) <= 10 && !dups.some((d) => d[1] === x));
-      if (twin && [t.salaryMonth, twin.salaryMonth].includes(month)) dups.push([t, twin]);
-    });
-    if (dups.length) {
-      h += '<div class="notice" style="margin:0 0 12px"><b>⚠ Maybe entered twice: ' + inr(sum(dups.map((d) => d[0]), 'amount')) + '</b> — each of these is in the employee’s sheet tab and was also typed in the dashboard. If it is the same trip, delete one copy.<ul style="margin:6px 0 0;padding-left:18px">' +
-        dups.map((d) => '<li>' + inr(d[0].amount) + (num(d[0].km) ? ' · ' + d[0].km + ' km' : '') + ' — typed on dashboard: ' + esc(fmtDate(d[0].date)) + ' ' + esc([d[0].fromTo, d[0].notes].filter(Boolean).join(' · ').slice(0, 60)) + ' · in sheet tab: ' + esc(fmtDate(d[1].date)) + '</li>').join('') + '</ul></div>';
-    }
+    // the same expense entered twice (all months), each with a one-click delete of the extra copy
+    const dups = expenseDups(e.id);
+    if (dups.length) h += dupNotice(dups, false);
     // rows of the employee's expense tab that were NOT counted — so nothing is missed quietly
     const skipped = ((S.tabSkipped || {})[e.id] || []).filter((x) => !x.date || cycleOf(x.date) === month || cycleOf(x.date) === addMonths(month, -1));
     if (skipped.length) {
