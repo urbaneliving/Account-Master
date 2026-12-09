@@ -389,6 +389,33 @@
     ], list, { sort: { k: 'date', dir: 'desc' }, empty: 'No payment for this month in the Day Book yet' }) + '</div>';
   }
 
+  // Everything marked ❓ (by a person or found by the dashboard), with where to fix it.
+  function toCheckCard() {
+    if (!canWrite()) return '';
+    const keys = Object.keys(Object.assign({}, S.autoDoubts || {}, S.doubts || {})).filter((k) => ((S.doubts || {})[k] || {}).note !== '✓');
+    if (!keys.length) return '';
+    const T = [['ClientWork', 'Site cost', (r) => '#/clients/' + encodeURIComponent(r.clientId), (r) => clientName(r.clientId) + ' · ' + (r.description || '')],
+      ['ClientPayments', 'Client payment', (r) => '#/clients/' + encodeURIComponent(r.clientId), (r) => clientName(r.clientId)],
+      ['OfficeExpenses', 'Office expense', () => '#/office', (r) => [r.category, r.description].filter(Boolean).join(' · ')],
+      ['SalaryAdvances', 'Advance', (r) => '#/employees/' + encodeURIComponent(r.employeeId), (r) => empName(r.employeeId)],
+      ['SalaryPayments', 'Salary paid', (r) => '#/employees/' + encodeURIComponent(r.employeeId), (r) => empName(r.employeeId) + ' · ' + fmtMonth(r.salaryMonth)],
+      ['ExpensePayments', 'Paid expense', (r) => '#/employees/' + encodeURIComponent(r.employeeId), (r) => empName(r.employeeId)],
+      ['EmployeeExpenses', 'Expense', (r) => '#/employees/' + encodeURIComponent(r.employeeId), (r) => empName(r.employeeId) + ' · ' + (r.fromTo || r.expenseType || '')]];
+    const items = [];
+    T.forEach(([t, label, href, what]) => rows(t).forEach((r) => {
+      const d = doubtOf(r);
+      if (d && keys.includes(d.key) && !items.some((x) => x.key === d.key)) items.push({ key: d.key, date: r.date || r.paidDate, amount: num(r.amount || r.paidAmount), label, href: href(r), what: what(r), note: d.note, manual: d.manual });
+    }));
+    // Day Book lines that made no record (e.g. a date typed wrong) still show
+    keys.filter((k) => !items.some((x) => x.key === k)).forEach((k) => { const note = ((S.doubts || {})[k] || {}).note || (S.autoDoubts || {})[k]; items.push({ key: k, date: '', amount: 0, label: 'Day Book line', href: '#/sheet', what: k, note }); });
+    if (!items.length) return '';
+    items.sort((a, b) => String(b.date).localeCompare(String(a.date)));
+    return '<div class="card" style="margin-bottom:16px;border-color:var(--warn)"><div class="card-head"><h2>❓ To check (' + items.length + ')</h2></div><div class="card-body"><ul style="margin:0;padding-left:18px">' +
+      items.slice(0, 30).map((x) => '<li style="margin-bottom:6px"><a href="' + x.href + '"><b>' + (x.date ? esc(fmtDate(x.date)) + ' · ' : '') + (x.amount ? inr(x.amount) + ' · ' : '') + esc(x.label) + '</b></a> — ' + esc(String(x.what).slice(0, 60)) +
+        '<div class="cell-sub" style="color:var(--warn)">❓ ' + esc(x.note) + (x.manual ? '' : ' (found by the dashboard)') + '</div></li>').join('') + '</ul>' +
+      '<p class="small muted" style="margin-bottom:0">Click ❓ next to any entry to mark it or clear it. Wrong dates: correct them in Sheet data → Day Book, then Sync now.</p></div></div>';
+  }
+
   function approvalsCard() {
     const list = S.pendingApprovals || [];
     if (!S.approver || !list.length) return '';
@@ -787,6 +814,8 @@
     S.tabAdvances = r.tabAdvances || {};
     S.tabSkipped = r.tabSkipped || {};
     S.personLedger = r.personLedger || {};
+    S.doubts = r.doubts || {};
+    S.autoDoubts = r.autoDoubts || {};
     S.salaryLines = r.salaryLines || [];
     if (!ACCOUNTS_ROLES.includes(r.user.role)) S.data = Object.assign({}, S.data || {}, { Clients: r.clientsLite || [] }); // names only, no amounts
     S.approver = !!r.approver;
@@ -884,8 +913,20 @@
   }
 
   const billLink = (r) => (r && r.billFile ? ' <a href="#" class="bill-link" title="View bill" data-act="doc-view" data-id="' + esc(r.billFile) + '">📎</a>' : '');
+  // ❓ To check: an entry someone (or the dashboard) is not sure about. Day Book entries are keyed by their Day Book line.
+  const doubtKey = (r) => (String(r.notes || '').match(/Day Book (DB-[\w-]+)/) || [])[1] || r.id;
+  function doubtOf(r) {
+    const k = doubtKey(r);
+    const m = (S.doubts || {})[k];
+    if (m && m.note === '✓') return null; // checked — also hides what the dashboard found
+    if (m) return { key: k, note: m.note, manual: true };
+    const a = (S.autoDoubts || {})[k];
+    return a ? { key: k, note: a, manual: false } : null;
+  }
   function rowActions(table, r) {
-    return '<button class="btn ghost sm icon" title="Edit" data-act="edit" data-t="' + table + '" data-id="' + esc(r.id) + '">' + icon('edit') + '</button>' +
+    const d = doubtOf(r);
+    return (canWrite() ? '<button class="btn ghost sm icon" title="' + esc(d ? '❓ ' + d.note + (d.manual ? ' — click to clear' : ' (found by the dashboard) — click to keep / clear') : 'Mark ❓ to check') + '" data-act="doubt" data-key="' + esc(doubtKey(r)) + '" style="' + (d ? 'color:var(--warn);font-weight:700' : 'opacity:.45') + '">❓</button>' : '') +
+      '<button class="btn ghost sm icon" title="Edit" data-act="edit" data-t="' + table + '" data-id="' + esc(r.id) + '">' + icon('edit') + '</button>' +
       '<button class="btn ghost sm icon danger" title="Delete" data-act="del" data-t="' + table + '" data-id="' + esc(r.id) + '">' + icon('trash') + '</button>';
   }
 
@@ -1266,7 +1307,7 @@
   }
 
   // The dashboard needs the Apps Script code from this same release.
-  const NEEDED_API = '2026-12-09.2';
+  const NEEDED_API = '2026-12-09.3';
   const MIN_API = '2026-12-03.1'; // older than this: data would not load correctly
   function backendNotice() {
     if (DEMO || !S.user || !canWrite()) return '';
@@ -1345,6 +1386,7 @@
     let h = pageHead('Dashboard', esc(periodLabel) + (p.from ? ' · ' + fmtDate(p.from) + ' – ' + fmtDate(p.to) : ''),
       '<button class="btn" data-act="reload">' + icon('refresh') + 'Refresh</button>');
     h += approvalsCard();
+    h += toCheckCard();
     h += '<div class="filters">' + periodControls('dashboard') + '</div>';
     if (canWrite()) {
       const likely = findDuplicates().filter((g) => g.likely);
@@ -4423,6 +4465,22 @@
       case 'doc-view': e.preventDefault(); viewDoc(el.dataset.id); break;
       case 'doc-upload': uploadDocs(el.closest('[data-doc-form]')); break;
       case 'pay-month-auto': e.preventDefault(); await movePayMonth(el.dataset.ref, ''); break;
+      case 'doubt': {
+        e.stopPropagation();
+        const k = el.dataset.key;
+        const cur = (S.doubts || {})[k], auto = (S.autoDoubts || {})[k];
+        let note;
+        if (cur && cur.note !== '✓') note = confirm('Checked? Clear ❓ for this entry.\n\n' + cur.note) ? (auto ? '✓' : '') : null;
+        else if (!cur && auto) note = confirm('Found by the dashboard:\n' + auto + '\n\nOK = checked, clear the ❓ · Cancel = keep it') ? '✓' : null;
+        else note = prompt('❓ What is unclear about this entry?', 'Check this entry') || null;
+        if (note === null) break;
+        try {
+          const r = await api('setDoubt', { key: k, note: note });
+          S.doubts = r.doubts || {};
+          toast(note && note !== '✓' ? '❓ Marked to check' : '❓ Cleared'); renderPage();
+        } catch (err) { toast(/Unknown action/.test(err.message) ? 'Paste the latest Code.gs and deploy a New version first' : err.message, true); }
+        break;
+      }
       case 'ignore-tab': {
         if (!confirm('Remove this sheet-tab copy? Your dashboard entry stays; the Google Sheet is not changed.')) break;
         el.disabled = true;

@@ -7,7 +7,7 @@
  * the Web App URL in assets/js/config.js.
  */
 
-const API_VERSION = '2026-12-09.2';
+const API_VERSION = '2026-12-09.3';
 const DOCS_FOLDER = 'Urbane Living - Client Documents';
 const MAX_DOC_BYTES = 10 * 1024 * 1024;
 const SPREADSHEET_ID = '1MAtOq_XKFCRWr7cMFMWYiEVXl71C9tokYj2NCeA2pkQ';
@@ -212,6 +212,7 @@ function route_(req) {
     case 'bankCheck': needRole_(user, WRITE_ROLES); return { lines: bankCheck_(req.lines) };
     case 'setPayMonth': return setPayMonth_(user, req.ref, req.month);
     case 'ignoreTabLine': return ignoreTabLine_(user, req.id);
+    case 'setDoubt': return setDoubt_(user, req.key, req.note);
     case 'bankAdd': return bankAdd_(user, req.lines);
     case 'guidesList': return { guides: guidesList_() };
     case 'guideSave': return guideSave_(user, req.guide);
@@ -383,6 +384,8 @@ function bootstrapRun_(user) {
     salarySheet: accounts ? salarySheetMonths_() : {},
     tabAdvances: accounts ? settingJson_('tabAdvances', {}) : {},
     tabSkipped: accounts ? settingJson_('tabSkipped', {}) : {},
+    doubts: accounts ? settingJson_('doubts', {}) : {},
+    autoDoubts: accounts ? settingJson_('autoDoubts', {}) : {},
     personLedger: (function () { const all = settingJson_('personLedger', {}); if (accounts) return all; const me = linkedEmployee_(user); const id = me && me.id; return id && all[id] ? { [id]: all[id] } : {}; })(),
     salaryLines: accounts ? salaryLines_() : [],
     clientsLite: accounts ? [] : readTable_('Clients').map(function (c) {
@@ -2723,6 +2726,7 @@ function syncDayBookRun_(user) {
   const entries = [['mirror', Object.assign(after.mirror, { lastSync: new Date().toISOString(), lastResult: summary, lastError: '' })]];
   if (Object.keys(SALARY_MONTHS_).length) entries.push(['salarySheet', SALARY_MONTHS_]);
   if (cfg.expenseTabs !== false && !res.more) entries.push(['tabAdvances', TAB_ADVANCES_], ['tabSkipped', TAB_SKIPPED_], ['personLedger', PERSON_LEDGER_]);
+  if (!res.more && DAYBOOK_LINES_.length) { try { entries.push(['autoDoubts', autoDoubts_(DAYBOOK_LINES_, dayBookRules_())]); } catch (e) { /* keep the last list */ } }
   if (res.undoneImport) entries.push(['imports', after.imports.map(function (i) { if (!i.undone && /^DAYBOOK/.test(i.tag)) { i.undone = new Date().toISOString(); i.undoneBy = user.email; } return i; })]);
   writeSettings_(user, entries);
   if (res.added || res.changed || res.removed) audit_(user, 'sync', 'Day Book', '', summary);
@@ -2753,6 +2757,48 @@ function fixMonths_() {
     if (n) sh.getRange(2, mc + 1, col.length, 1).setNumberFormat('@').setValues(col);
   });
   return n;
+}
+
+// ❓ "To check": an entry someone is not sure about (key = the Day Book ref DB-… or the record id).
+function setDoubt_(user, key, note) {
+  needRole_(user, WRITE_ROLES);
+  key = String(key || '').slice(0, 60);
+  if (!key) throw err_('Missing entry');
+  const all = settingJson_('doubts', {});
+  if (note) all[key] = { note: String(note).slice(0, 200), by: user.email, at: new Date().toISOString() }; else delete all[key];
+  writeSettings_(user, [['doubts', all]]);
+  return { doubts: all };
+}
+// Day Book lines the dashboard is not sure about, found on every sync:
+//  - money paid to an employee but booked as a site / office cost (transport? expense? advance?)
+//  - a date out of order (typed well before the lines around it, e.g. 10-02 for 11-02)
+function autoDoubts_(lines, rules) {
+  const out = {};
+  // staff only: directors / VPs paying from their own account is their account with the company, not a doubt
+  const firsts = runEmployees_().filter(function (e) { return !LEDGER_TITLES_.test(e.designation || '') && e.status !== 'Inactive'; })
+    .map(function (e) { return firstName_(e.name).replace(/oo/g, 'u'); })
+    .filter(function (f) { return f.length >= 4 && !/^(office|rent|electricity|water|total|cleaning|staff)$/.test(f); });
+  const alias = { afjal: 'afzal' };
+  lines.forEach(function (l, i) {
+    if (!l.ref || !/^DB-/.test(l.ref)) return;
+    const c = classifyLine_(l, rules);
+    const words = (l.narration + ' ' + l.remarks).toLowerCase().replace(/oo/g, 'u').split(/[^a-z]+/).map(function (w) { return alias[w] || w; });
+    const travel = /driver|transport|travel|petrol|fuel|convey|conveyance|\bauto\b|\bcab\b|staff/i.test(l.narration + ' ' + l.remarks);
+    if ((c.kind === 'site' || c.kind === 'office') && l.dr && travel && firsts.some(function (f) { return words.indexOf(f) >= 0; }) && !/advance|salary|\badv\b/i.test(l.narration + ' ' + l.remarks)) {
+      out[l.ref] = 'Paid to an employee but counted as a ' + (c.kind === 'site' ? 'site' : 'office') + ' cost — transport / expense, or an advance?';
+    }
+    // date out of order: well before the latest date among the lines above it
+    let latest = '';
+    for (let k = Math.max(0, i - 15); k < i; k++) if (lines[k].date > latest) latest = lines[k].date;
+    if (latest && l.date < latest) {
+      const gap = (new Date(latest + 'T00:00:00') - new Date(l.date + 'T00:00:00')) / 864e5;
+      if (gap >= 20) {
+        const fix = l.date.slice(0, 4) !== latest.slice(0, 4) ? latest.slice(0, 4) + l.date.slice(4) : '';
+        out[l.ref] = (out[l.ref] ? out[l.ref] + ' · ' : '') + 'Date ' + l.date + ' is out of order (lines around it are ' + latest + ')' + (fix ? ' — year typed wrong? probably ' + fix : ' — typed wrong? (e.g. 10-02 for 11-02)');
+      }
+    }
+  });
+  return out;
 }
 
 // An expense line read from an employee's sheet tab that is a copy of an entry made in the dashboard:
