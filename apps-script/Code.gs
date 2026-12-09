@@ -7,7 +7,7 @@
  * the Web App URL in assets/js/config.js.
  */
 
-const API_VERSION = '2026-12-09.1';
+const API_VERSION = '2026-12-09.2';
 const DOCS_FOLDER = 'Urbane Living - Client Documents';
 const MAX_DOC_BYTES = 10 * 1024 * 1024;
 const SPREADSHEET_ID = '1MAtOq_XKFCRWr7cMFMWYiEVXl71C9tokYj2NCeA2pkQ';
@@ -211,6 +211,7 @@ function route_(req) {
     case 'dayBookPreview': needRole_(user, WRITE_ROLES); return { rows: previewDayBook_() };
     case 'bankCheck': needRole_(user, WRITE_ROLES); return { lines: bankCheck_(req.lines) };
     case 'setPayMonth': return setPayMonth_(user, req.ref, req.month);
+    case 'ignoreTabLine': return ignoreTabLine_(user, req.id);
     case 'bankAdd': return bankAdd_(user, req.lines);
     case 'guidesList': return { guides: guidesList_() };
     case 'guideSave': return guideSave_(user, req.guide);
@@ -2683,7 +2684,9 @@ function syncDayBookRun_(user) {
       const tabs = {};
       const expLines = expenseLines_(m.ss, m.sh ? m.sh.getName() : cfg.tab);
       try { PERSON_LEDGER_ = personLedger_(DAYBOOK_LINES_, expLines); } catch (e) { PERSON_LEDGER_ = {}; }
+      const tabIgnore = settingJson_('tabIgnore', {});
       expLines.forEach(function (l) {
+        if (tabIgnore[l.key]) return; // a copy of an entry made in the dashboard — the dashboard entry is kept
         tabs[l.tab] = (tabs[l.tab] || 0) + 1;
         seen[l.key] = true;
         res.expenses++;
@@ -2750,6 +2753,25 @@ function fixMonths_() {
     if (n) sh.getRange(2, mc + 1, col.length, 1).setNumberFormat('@').setValues(col);
   });
   return n;
+}
+
+// An expense line read from an employee's sheet tab that is a copy of an entry made in the dashboard:
+// the dashboard entry is kept, this copy is removed and not read again (the sheet itself is not changed).
+function ignoreTabLine_(user, id) {
+  needRole_(user, WRITE_ROLES);
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const link = readTable_('DayBookLinks').filter(function (l) { return l.recordId === id && /^XS-/.test(l.id); })[0];
+    if (!link) throw err_('This expense is not read from a sheet tab');
+    const ign = settingJson_('tabIgnore', {});
+    ign[link.id] = { by: user.email, at: new Date().toISOString(), amount: link.amount, date: link.date, note: String(link.summary || '').slice(0, 80) };
+    writeSettings_(user, [['tabIgnore', ign]]);
+    revertLink_(user, link);
+    removeIdsRaw_('DayBookLinks', [link.id]);
+    audit_(user, 'delete', 'EmployeeExpenses', id, 'Sheet-tab copy removed — the dashboard entry is kept');
+    return {};
+  } finally { lock.releaseLock(); }
 }
 
 // Admin / accountant moved a Day Book payment or advance to another salary month.

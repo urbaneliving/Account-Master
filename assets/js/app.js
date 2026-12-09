@@ -573,8 +573,9 @@
     return h;
   }
 
-  // Expenses entered twice for one employee. Returns [extra copy, the one kept, why]:
-  //  - typed in the dashboard and also read from the employee's sheet tab (dates often differ a little) → the typed copy
+  // Expenses entered twice for one employee. Returns [extra copy, the one kept, why, fromTab]:
+  //  - made in the dashboard and also read from the employee's sheet tab (dates often differ a little) → the
+  //    sheet-tab copy goes; the dashboard entry is always kept (the dashboard is where work is done)
   //  - typed twice: same amount, km and words, within 10 days or the same day one month off (15 Nov / 15 Dec) → the later one
   function expenseDups(empId) {
     const all = rows('EmployeeExpenses').filter((x) => (!empId || x.employeeId === empId) && x.date);
@@ -585,7 +586,7 @@
     const out = [], used = new Set();
     all.filter((t) => !isTab(t)).forEach((t) => {
       const twin = all.find((x) => isTab(x) && !used.has(x.id) && same(x, t) && days(x.date, t.date) <= 10);
-      if (twin) { used.add(twin.id); used.add(t.id); out.push([t, twin, 'also in the sheet tab (' + fmtDate(twin.date) + ')']); }
+      if (twin) { used.add(twin.id); used.add(t.id); out.push([twin, t, 'sheet-tab copy of your dashboard entry of ' + fmtDate(t.date), true]); }
     });
     const typed = all.filter((t) => !isTab(t) && !used.has(t.id)).sort((a, b) => (a.date < b.date ? -1 : 1));
     typed.forEach((t, i) => {
@@ -603,9 +604,11 @@
     return out;
   }
   function dupNotice(dups, withName) {
-    return '<div class="notice" style="margin:0 0 12px"><b>⚠ Entered twice: ' + inr(sum(dups.map((d) => d[0]), 'amount')) + '</b> — delete the extra copy so nothing is counted twice:<ul style="margin:6px 0 0;padding-left:18px">' +
+    return '<div class="notice" style="margin:0 0 12px"><b>⚠ Entered twice: ' + inr(sum(dups.map((d) => d[0]), 'amount')) + '</b> — your dashboard entries are kept; remove the extra copy so nothing is counted twice:<ul style="margin:6px 0 0;padding-left:18px">' +
       dups.map((d) => '<li style="margin-bottom:4px">' + (withName ? '<b>' + esc(empName(d[0].employeeId)) + '</b> · ' : '') + esc(fmtDate(d[0].date)) + ' · ' + inr(d[0].amount) + (num(d[0].km) ? ' · ' + d[0].km + ' km' : '') + ' · ' + esc([d[0].expenseType, d[0].fromTo].filter(Boolean).join(' — ').slice(0, 60)) +
-        ' <span class="small muted">(' + esc(d[2]) + ')</span>' + (canWrite() ? ' <button class="btn sm danger" data-act="del" data-t="EmployeeExpenses" data-id="' + esc(d[0].id) + '">' + icon('trash') + 'Delete this copy</button>' : '') + '</li>').join('') + '</ul></div>';
+        ' <span class="small muted">(' + esc(d[2]) + ')</span>' + (!canWrite() ? '' : d[3]
+          ? ' <button class="btn sm" data-act="ignore-tab" data-id="' + esc(d[0].id) + '" title="The sheet is not changed; the dashboard stops reading this line">' + icon('trash') + 'Remove sheet copy (keep yours)</button>'
+          : ' <button class="btn sm danger" data-act="del" data-t="EmployeeExpenses" data-id="' + esc(d[0].id) + '">' + icon('trash') + 'Delete this copy</button>') + '</li>').join('') + '</ul></div>';
   }
 
   // Conveyance / expense payments to employees.
@@ -1262,7 +1265,7 @@
   }
 
   // The dashboard needs the Apps Script code from this same release.
-  const NEEDED_API = '2026-12-09.1';
+  const NEEDED_API = '2026-12-09.2';
   const MIN_API = '2026-12-03.1'; // older than this: data would not load correctly
   function backendNotice() {
     if (DEMO || !S.user || !canWrite()) return '';
@@ -4307,6 +4310,13 @@
       case 'doc-view': e.preventDefault(); viewDoc(el.dataset.id); break;
       case 'doc-upload': uploadDocs(el.closest('[data-doc-form]')); break;
       case 'pay-month-auto': e.preventDefault(); await movePayMonth(el.dataset.ref, ''); break;
+      case 'ignore-tab': {
+        if (!confirm('Remove this sheet-tab copy? Your dashboard entry stays; the Google Sheet is not changed.')) break;
+        el.disabled = true;
+        try { await api('ignoreTabLine', { id: el.dataset.id }); await loadAll(); toast('Sheet copy removed — your entry is kept'); renderPage(); }
+        catch (err) { toast(/Unknown action/.test(err.message) ? 'Paste the latest Code.gs and deploy a New version first' : err.message, true); el.disabled = false; }
+        break;
+      }
       case 'doc-decide': {
         const note = el.dataset.d === 'Rejected' ? prompt('Why is it rejected? (the person who uploaded it gets this note)') : '';
         if (note === null) break;
