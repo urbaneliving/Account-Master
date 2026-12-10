@@ -7,7 +7,7 @@
  * the Web App URL in assets/js/config.js.
  */
 
-const API_VERSION = '2026-12-10.2';
+const API_VERSION = '2026-12-10.3';
 const DOCS_FOLDER = 'Urbane Living - Client Documents';
 const MAX_DOC_BYTES = 10 * 1024 * 1024;
 const SPREADSHEET_ID = '1MAtOq_XKFCRWr7cMFMWYiEVXl71C9tokYj2NCeA2pkQ';
@@ -1650,12 +1650,39 @@ function mirror_(table, r, op) {
     }
     const row = mirrorRow_(table, r);
     if (!row) return;
-    const target = at >= 0 ? at + 2 : last + 1;
+    let target = at >= 0 ? at + 2 : last + 1;
+    const day = String(row[0] || '').slice(0, 10);
+    if (at >= 0 && last > 1 && /^\d{4}-\d{2}-\d{2}$/.test(day)) {
+      // the date was changed: the line moves to its new place in the book
+      const d = dayOf_(m.sh.getRange(target, 1).getValue());
+      if (d && d !== day) { m.sh.deleteRow(target); target = -1; }
+    }
+    if (target < 0 || (at < 0 && last > 1 && /^\d{4}-\d{2}-\d{2}$/.test(day))) {
+      // a new line goes in date order: after the last line of that day or earlier (an April entry typed in December lands in April)
+      const n = m.sh.getLastRow();
+      const dates = n > 1 ? m.sh.getRange(2, 1, n - 1, 1).getValues().map(function (x) { return dayOf_(x[0]); }) : [];
+      let after = dates.length;
+      while (after > 0 && (!dates[after - 1] || dates[after - 1] > day)) after--;
+      if (after === dates.length) target = n + 1;
+      else { m.sh.insertRowsAfter(after + 1, 1); target = after + 2; }
+    }
     m.sh.getRange(target, 1, 1, 5).setValues([row]);
     m.sh.getRange(target, m.refCol).setValue(r.id);
   } catch (e) {
     audit_({ email: 'system' }, 'accountant sheet failed', table, r.id, String(e && e.message || e).slice(0, 200));
   }
+}
+
+// yyyy-MM-dd of a Day Book date cell (a date, or text such as 05-11-2026 / 2026-11-05); '' if none
+function dayOf_(x) {
+  if (x instanceof Date && !isNaN(x)) return Utilities.formatDate(x, TZ, 'yyyy-MM-dd');
+  const t = String(x || '').trim();
+  if (/^\d{4}-\d{2}-\d{2}/.test(t)) return t.slice(0, 10);
+  const m = t.match(/^(\d{1,2})[-\/.](\d{1,2})[-\/.](\d{4})$/);
+  if (!m) return '';
+  const a = Number(m[1]), b = Number(m[2]);
+  const dd = b > 12 ? b : a, mm = b > 12 ? a : b; // 10-24-2026 is month-day
+  return m[3] + '-' + ('0' + mm).slice(-2) + '-' + ('0' + dd).slice(-2);
 }
 
 function mirrorBackfill_() {

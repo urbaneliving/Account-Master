@@ -505,6 +505,13 @@
     let leaveCut = Math.round(base / 30 * Math.max(0, leaveDays - sheetAbsent));
     if (sheet && sheet.pay !== null && sheet.pay !== undefined) leaveCut += Math.max(0, round2(num(sheet.salary) - num(sheet.advance) - num(sheet.pay)));
     else leaveCut = Math.round(base / 30 * absentDays);
+    // joined during this salary month (no Salary Sheet line for it): the days before joining are not paid, at salary ÷ 30 a day
+    let joinDays = 0;
+    const cr = cycleRange(month);
+    if (!sheet && emp.joiningDate && emp.joiningDate > cr.from && emp.joiningDate <= cr.to) {
+      joinDays = Math.min(30, Math.round((new Date(emp.joiningDate + 'T00:00:00') - new Date(cr.from + 'T00:00:00')) / 864e5));
+      leaveCut += Math.round(base / 30 * joinDays);
+    }
     const manual = pay ? num(pay.deduction) : 0;
     const deduction = manual || leaveCut;
     const expenses = sum(exp, 'amount');
@@ -512,7 +519,7 @@
     const bonus = pay ? num(pay.bonus) : 0;
     const net = round2(base + expenses - advances - deduction + bonus);
     const paid = pay ? num(pay.paidAmount) : 0;
-    return { emp, month, exp, adv, pay, base, offSheet, offBefore: offSheet && !monthSheet ? nextSheet : '', expenses, advances, deduction, leaveDays, absentDays, leaveCut: manual ? 0 : leaveCut, fromSheet: !!sheet, bonus, net, paid, balance: round2(net - paid) };
+    return { emp, month, exp, adv, pay, base, offSheet, offBefore: offSheet && !monthSheet ? nextSheet : '', expenses, advances, deduction, leaveDays, absentDays, joinDays, leaveCut: manual ? 0 : leaveCut, fromSheet: !!sheet, bonus, net, paid, balance: round2(net - paid) };
   }
   // Month-wise: the salary month is always the month of the date. When the form
   // is opened from a past month's page, the date starts in that month.
@@ -657,7 +664,7 @@
     let h = r('Base salary' + (s.offSheet ? ' <span class="small muted">(' + (s.offBefore ? 'not on the Salary Sheet yet — first sheet ' + esc(fmtMonth(s.offBefore)) + ' does not list them' : 'not on the ' + esc(fmtMonth(month)) + ' Salary Sheet') + ')</span>' : ''), inr(s.base));
     if (s.advances) h += r('− Advances (' + s.adv.length + ')', inr(s.advances), 'neg');
     if (s.overIn) h += r('− Taken more than ' + esc(fmtMonth(s.overFrom)) + ' salary', inr(s.overIn), 'neg');
-    if (s.deduction) h += r('− ' + (s.leaveCut ? (s.absentDays ? 'Leave / absent (' + s.absentDays + ' day' + (s.absentDays === 1 ? '' : 's') + ')' : 'Part month (as per Salary Sheet)') : 'Other deduction'), inr(s.deduction), 'neg');
+    if (s.deduction) h += r('− ' + (s.leaveCut ? [s.absentDays ? 'Leave / absent (' + s.absentDays + ' day' + (s.absentDays === 1 ? '' : 's') + ')' : '', s.joinDays ? 'Joined ' + fmtDate(s.emp.joiningDate) + ' (' + s.joinDays + ' day' + (s.joinDays === 1 ? '' : 's') + ' before joining)' : '', !s.absentDays && !s.joinDays ? 'Part month (as per Salary Sheet)' : ''].filter(Boolean).join(' + ') : 'Other deduction'), inr(s.deduction), 'neg');
     if (s.bonus) h += r('+ Bonus / incentive', inr(s.bonus), 'pos');
     h += r('<b>Salary for ' + esc(fmtMonth(month)) + '</b>', '<b>' + inr(s.salaryPart) + '</b>');
     h += r('+ Expenses this month (' + s.exp.length + ')', inr(s.expenses), 'pos');
@@ -691,12 +698,11 @@
   }
 
   function salaryEmployees(month) {
-    const end = monthEnd(month);
     return rows('Employees').filter((e) => {
       const hasRecords = ['EmployeeExpenses', 'SalaryAdvances', 'SalaryPayments'].some((t) => rows(t).some((x) => x.employeeId === e.id && x.salaryMonth === month));
       if (hasRecords) return true;
       if (e.status !== 'Active' || !num(e.monthlySalary)) return false;
-      return !e.joiningDate || e.joiningDate <= end;
+      return !e.joiningDate || e.joiningDate <= cycleRange(month).to;
     });
   }
 
@@ -1308,7 +1314,7 @@
   }
 
   // The dashboard needs the Apps Script code from this same release.
-  const NEEDED_API = '2026-12-10.2';
+  const NEEDED_API = '2026-12-10.3';
   const MIN_API = '2026-12-03.1'; // older than this: data would not load correctly
   function backendNotice() {
     if (DEMO || !S.user || !canWrite()) return '';
@@ -2221,7 +2227,7 @@
     const older = [];
     for (let i = 1; i <= 6; i++) {
       const om = addMonths(month, -i);
-      if (om < fromM || (e.joiningDate && monthEnd(om) < e.joiningDate)) break;
+      if (om < fromM || (e.joiningDate && cycleRange(om).to < e.joiningDate)) break;
       const os = salaryFor(e, om);
       if (os.pay && os.balance > 0.5) older.push(os);
     }
@@ -2244,7 +2250,7 @@
     const hist = [];
     for (let i = 0; i < 12; i++) {
       const m = addMonths(cycleOf(today()), -i);
-      if (e.joiningDate && monthEnd(m) < e.joiningDate) break;
+      if (e.joiningDate && cycleRange(m).to < e.joiningDate) break;
       const hs = salaryFor(e, m);
       if (slipStatus(hs) === 'Not due' && m < lastMonth()) continue; // not on the payroll yet (no Salary Sheet lists them)
       hist.push(Object.assign({ id: m }, hs));
@@ -3346,7 +3352,7 @@
     const hist = [];
     for (let i = 0; i < 12; i++) {
       const m = addMonths(cycleOf(today()), -i);
-      if (e.joiningDate && monthEnd(m) < e.joiningDate) break;
+      if (e.joiningDate && cycleRange(m).to < e.joiningDate) break;
       const hs = mySalary(m);
       if (slipStatus(hs) === 'Not due' && m < lastMonth()) continue;
       hist.push(Object.assign({ id: m }, hs));
