@@ -7,7 +7,7 @@
  * the Web App URL in assets/js/config.js.
  */
 
-const API_VERSION = '2026-12-09.3';
+const API_VERSION = '2026-12-10.1';
 const DOCS_FOLDER = 'Urbane Living - Client Documents';
 const MAX_DOC_BYTES = 10 * 1024 * 1024;
 const SPREADSHEET_ID = '1MAtOq_XKFCRWr7cMFMWYiEVXl71C9tokYj2NCeA2pkQ';
@@ -1909,7 +1909,30 @@ function classifyLine_(line, rules) {
     const t = (String(line.narration || '') + ' | ' + String(line.remarks || '')).toLowerCase();
     if (/convey|convay|conve\b|expense|\bexp\b|petrol|fuel|travel|travai/.test(t) && !/\bsal(ary)?\b/.test(t)) c.kind = 'exppay';
   }
+  // The bank's own note says "salary" and the line names a staff member, but a payee rule sent it to a
+  // site / office (e.g. the driver's UPI learned from a site trip): it is that person's salary.
+  if (c && (c.kind === 'site' || c.kind === 'office') && line.dr && !c.parts) {
+    const t = (String(line.narration || '') + ' | ' + String(line.remarks || '')).toLowerCase();
+    if (/\bsalary\b/.test(t) && !/imprest|labou?r\s*sal|site\s*sal/.test(t)) {
+      const emp = staffNamedIn_(t);
+      if (emp) {
+        c.kind = 'salary'; c.employee = emp.name; c.salaryMonth = paidForMonth_(line.date, t);
+        delete c.client; delete c.costType; delete c.category;
+      }
+    }
+  }
   return c;
+}
+// The one staff member (not a director / VP) whose first name is in the text; none or several = null.
+function staffNamedIn_(text) {
+  const alias = { afjal: 'afzal' };
+  const words = String(text || '').toLowerCase().replace(/oo/g, 'u').split(/[^a-z]+/).map(function (w) { return alias[w] || w; });
+  const hits = runEmployees_().filter(function (e) {
+    if (LEDGER_TITLES_.test(e.designation || '') || e.status === 'Inactive') return false;
+    const f = firstName_(e.name).replace(/oo/g, 'u');
+    return f.length >= 4 && !/^(office|rent|electricity|water|total|cleaning|staff)$/.test(f) && words.indexOf(f) >= 0;
+  });
+  return hits.length === 1 ? hits[0] : null;
 }
 function classifyLineRaw_(line, rules) {
   const narr = line.narration.toLowerCase();
@@ -2779,7 +2802,8 @@ function autoDoubts_(lines, rules) {
     .map(function (e) { return firstName_(e.name).replace(/oo/g, 'u'); })
     .filter(function (f) { return f.length >= 4 && !/^(office|rent|electricity|water|total|cleaning|staff)$/.test(f); });
   const alias = { afjal: 'afzal' };
-  lines.forEach(function (l, i) {
+  const typed = readTable_('SalaryPayments').filter(function (sp) { return !/\[daybook\]/.test(sp.notes || '') && Number(sp.paidAmount) > 0; });
+  lines.forEach(function (l) {
     if (!l.ref || !/^DB-/.test(l.ref)) return;
     const c = classifyLine_(l, rules);
     const words = (l.narration + ' ' + l.remarks).toLowerCase().replace(/oo/g, 'u').split(/[^a-z]+/).map(function (w) { return alias[w] || w; });
@@ -2787,17 +2811,50 @@ function autoDoubts_(lines, rules) {
     if ((c.kind === 'site' || c.kind === 'office') && l.dr && travel && firsts.some(function (f) { return words.indexOf(f) >= 0; }) && !/advance|salary|\badv\b/i.test(l.narration + ' ' + l.remarks)) {
       out[l.ref] = 'Paid to an employee but counted as a ' + (c.kind === 'site' ? 'site' : 'office') + ' cost — transport / expense, or an advance?';
     }
-    // date out of order: well before the latest date among the lines above it
-    let latest = '';
-    for (let k = Math.max(0, i - 15); k < i; k++) if (lines[k].date > latest) latest = lines[k].date;
-    if (latest && l.date < latest) {
-      const gap = (new Date(latest + 'T00:00:00') - new Date(l.date + 'T00:00:00')) / 864e5;
-      if (gap >= 20) {
-        const fix = l.date.slice(0, 4) !== latest.slice(0, 4) ? latest.slice(0, 4) + l.date.slice(4) : '';
-        out[l.ref] = (out[l.ref] ? out[l.ref] + ' · ' : '') + 'Date ' + l.date + ' is out of order (lines around it are ' + latest + ')' + (fix ? ' — year typed wrong? probably ' + fix : ' — typed wrong? (e.g. 10-02 for 11-02)');
+    // Bank note says salary, the line names a staff member, but it still counts as a site / office cost
+    if ((c.kind === 'site' || c.kind === 'office') && l.dr && /\bsal(ary)?\b/i.test(l.narration + ' ' + l.remarks) && firsts.some(function (f) { return words.indexOf(f) >= 0; })) {
+      out[l.ref] = (out[l.ref] ? out[l.ref] + ' · ' : '') + 'Bank note says salary but counted as a ' + (c.kind === 'site' ? 'site' : 'office') + ' cost — whose salary, or site cash?';
+    }
+    // A bank payment to someone whose salary of that month was already entered in the dashboard as one payment
+    const kinds = c.parts ? c.parts : [c];
+    kinds.forEach(function (p) {
+      if (p.kind !== 'salary' && p.kind !== 'advance') return;
+      const emp = runEmployees_().filter(function (e) { return String(e.name || '').toLowerCase() === String(p.employee || '').toLowerCase(); })[0];
+      if (!emp) return;
+      const prev = workMonthOf_(l.date);
+      typed.filter(function (sp) {
+        if (sp.employeeId !== emp.id || (sp.salaryMonth !== prev && sp.salaryMonth !== p.salaryMonth)) return false;
+        // paid after that month ended (from the 10th of the next month), near the dashboard payment
+        const y = Number(sp.salaryMonth.slice(0, 4)), m = Number(sp.salaryMonth.slice(5, 7));
+        const payFrom = (m === 12 ? (y + 1) + '-01' : y + '-' + ('0' + (m + 1)).slice(-2)) + '-10';
+        return l.date >= payFrom && (!sp.paidDate || Math.abs(new Date(l.date + 'T00:00:00') - new Date(String(sp.paidDate).slice(0, 10) + 'T00:00:00')) / 864e5 <= 31);
+      }).forEach(function (sp) {
+        out[l.ref] = (out[l.ref] ? out[l.ref] + ' · ' : '') + monthName_(sp.salaryMonth) + ' salary of ' + emp.name + ' was already entered in the dashboard (' + inr_(Number(sp.paidAmount) || 0) + (sp.paidDate ? ' on ' + sp.paidDate : '') + ') — is this bank payment part of it? Then it is counted twice.';
+      });
+    });
+  });
+  // Date out of order: a short run of lines (≤4, dates within 3 days) far from the lines on BOTH sides,
+  // and not in order between them. A block of older lines typed later (catch-up) runs in order: not flagged.
+  const dd = function (a, b) { return Math.abs(new Date(a + 'T00:00:00') - new Date(b + 'T00:00:00')) / 864e5; };
+  for (let i = 0; i < lines.length;) {
+    let j = i;
+    while (j + 1 < lines.length && dd(lines[j + 1].date, lines[i].date) <= 3) j++;
+    const before = i > 0 ? lines[i - 1].date : '', after = j + 1 < lines.length ? lines[j + 1].date : '';
+    const d = lines[i].date;
+    // the last lines of the book only have lines above them: flag when well before those
+    const far = before && dd(d, before) >= 20 && (after ? dd(d, after) >= 20 : d < before);
+    const between = before && after && before <= d && d <= after;
+    if (j - i < 4 && far && !between) {
+      const near = !after || before > after ? before : after;
+      for (let k = i; k <= j; k++) {
+        const l = lines[k];
+        if (!l.ref || !/^DB-/.test(l.ref)) continue;
+        const fix = l.date.slice(0, 4) !== near.slice(0, 4) ? near.slice(0, 4) + l.date.slice(4) : '';
+        out[l.ref] = (out[l.ref] ? out[l.ref] + ' · ' : '') + 'Date ' + l.date + ' is out of order (lines around it are ' + near + ')' + (fix ? ' — year typed wrong? probably ' + fix : ' — typed wrong (e.g. 10-02 for 11-02), or entered late?');
       }
     }
-  });
+    i = j + 1;
+  }
   return out;
 }
 
