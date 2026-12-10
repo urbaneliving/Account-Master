@@ -7,7 +7,7 @@
  * the Web App URL in assets/js/config.js.
  */
 
-const API_VERSION = '2026-12-10.1';
+const API_VERSION = '2026-12-10.2';
 const DOCS_FOLDER = 'Urbane Living - Client Documents';
 const MAX_DOC_BYTES = 10 * 1024 * 1024;
 const SPREADSHEET_ID = '1MAtOq_XKFCRWr7cMFMWYiEVXl71C9tokYj2NCeA2pkQ';
@@ -213,6 +213,7 @@ function route_(req) {
     case 'setPayMonth': return setPayMonth_(user, req.ref, req.month);
     case 'ignoreTabLine': return ignoreTabLine_(user, req.id);
     case 'setDoubt': return setDoubt_(user, req.key, req.note);
+    case 'startFresh': return startFresh_(user, req.confirm);
     case 'bankAdd': return bankAdd_(user, req.lines);
     case 'guidesList': return { guides: guidesList_() };
     case 'guideSave': return guideSave_(user, req.guide);
@@ -2856,6 +2857,87 @@ function autoDoubts_(lines, rules) {
     i = j + 1;
   }
   return out;
+}
+
+// ---------------------------------------------------------------------------
+// Start fresh (Admin): every entry is removed — in the dashboard and in the accountant's
+// sheet — so the books can be typed again from the start. Employees, clients, estimates,
+// logins, rules and guides stay. A full copy of both files is saved in Drive first.
+// ---------------------------------------------------------------------------
+const FRESH_TABLES_ = ['ClientWork', 'ClientPayments', 'OfficeExpenses', 'EmployeeExpenses', 'SalaryAdvances', 'SalaryPayments', 'ExpensePayments', 'DayBookLinks', 'Attendance', 'LeaveRequests', 'Documents'];
+const FRESH_SETTINGS_ = ['salarySheet', 'tabAdvances', 'tabSkipped', 'personLedger', 'bankPayees', 'autoDoubts', 'doubts', 'monthOverrides', 'tabIgnore', 'imports'];
+function clearBelow_(sh, headRow) {
+  const last = sh.getLastRow();
+  if (last > headRow) sh.getRange(headRow + 1, 1, last - headRow, Math.max(sh.getMaxColumns(), 1)).clearContent();
+}
+function startFresh_(user, confirm) {
+  needRole_(user, ['Admin']);
+  if (String(confirm || '').trim().toUpperCase() !== 'DELETE ALL') throw err_('Type DELETE ALL to confirm');
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const cfg = readSettings_().mirror;
+    const office = ss_();
+    let linked = null;
+    if (cfg.spreadsheetId) { try { linked = SpreadsheetApp.openById(cfg.spreadsheetId); } catch (e) { throw err_('Cannot open the accountant\'s spreadsheet — nothing was removed.'); } }
+    if (linked && linked.getId() === office.getId()) linked = null;
+    // 1. a full copy of both files first; if that fails, nothing is removed
+    const stamp = Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd HH.mm');
+    const backups = [];
+    try {
+      backups.push(DriveApp.getFileById(office.getId()).makeCopy('BACKUP ' + stamp + ' — ' + office.getName()).getName());
+      if (linked) backups.push(DriveApp.getFileById(linked.getId()).makeCopy('BACKUP ' + stamp + ' — ' + linked.getName()).getName());
+    } catch (e) {
+      throw err_('Could not save the backup copy in Drive, so nothing was removed: ' + String(e && e.message || e).slice(0, 150));
+    }
+    // 2. dashboard entries
+    const counts = {};
+    FRESH_TABLES_.forEach(function (t) {
+      const sh = office.getSheetByName(t);
+      if (!sh) return;
+      counts[t] = Math.max(0, sh.getLastRow() - 1);
+      clearBelow_(sh, 1);
+    });
+    // 3. the accountant's sheet: Day Book, Salary Sheet and each employee's expense tab (headers stay)
+    const cleared = [];
+    const tabName = cfg.tab || 'Day Book';
+    const book = linked || office;
+    RUN_ = null; TABLE_MEMO_ = null;
+    const db = book.getSheetByName(tabName);
+    if (db) { clearBelow_(db, 1); cleared.push(tabName); }
+    // an old copy of the Day Book in the office sheet would be read instead of the empty one: removed (it is in the backup)
+    if (linked && office.getSheetByName(tabName)) { office.deleteSheet(office.getSheetByName(tabName)); cleared.push('old ' + tabName + ' copy in the office sheet'); }
+    [book, linked ? office : null].forEach(function (b) {
+      const sal = b && b.getSheetByName('Salary Sheet');
+      if (sal) { sal.getRange(1, 1, Math.max(sal.getLastRow(), 1), Math.max(sal.getMaxColumns(), 1)).clearContent(); cleared.push('Salary Sheet' + (b === office && linked ? ' (office copy)' : '')); }
+    });
+    // every other tab of the accountant's file with entries (employee expense tabs, office exp, client / contractor
+    // ledgers…): the rows under its header go. Only the details tabs (company, employees) stay as they are.
+    if (linked) linked.getSheets().forEach(function (sh) {
+      const name = sh.getName();
+      if (name === tabName || name === 'Salary Sheet' || SCHEMA[name] || /^details\b/i.test(name) || !sh.getLastRow()) return;
+      const top = sh.getRange(1, 1, Math.min(8, sh.getLastRow()), Math.min(12, Math.max(sh.getLastColumn(), 1))).getValues();
+      let head = 0;
+      top.forEach(function (r, i) { if (!head && r.some(function (x) { return String(x).trim().toLowerCase() === 'date'; })) head = i + 1; });
+      if (sh.getLastRow() <= (head || 1)) return;
+      clearBelow_(sh, head || 1);
+      cleared.push(name);
+    });
+    else expenseTabs_(book, tabName).forEach(function (t) {
+      const top = t.sh.getLastRow() ? t.sh.getRange(1, 1, Math.min(8, t.sh.getLastRow()), Math.min(12, Math.max(t.sh.getLastColumn(), 1))).getValues() : [];
+      let head = 0;
+      top.forEach(function (r, i) { if (!head && r.some(function (x) { return String(x).trim().toLowerCase() === 'date'; })) head = i + 1; });
+      clearBelow_(t.sh, head || Math.min(2, t.sh.getLastRow()));
+      cleared.push(t.name);
+    });
+    // 4. what was learned from the old entries
+    const keep = readSettings_().mirror;
+    writeSettings_(user, FRESH_SETTINGS_.map(function (k) { return [k, k === 'imports' ? [] : {}]; })
+      .concat([['mirror', Object.assign({}, keep, { lastSync: '', lastResult: '', lastError: '' })]]));
+    releaseSync_();
+    audit_(user, 'delete', 'All entries', '', 'Start fresh — backup: ' + backups.join(' + ') + ' · cleared: ' + cleared.join(', '));
+    return { backups: backups, counts: counts, cleared: cleared };
+  } finally { lock.releaseLock(); }
 }
 
 // An expense line read from an employee's sheet tab that is a copy of an entry made in the dashboard:

@@ -1278,8 +1278,6 @@
     ['estimates', 'Estimates', 'estimate', false],
     ['clients', 'Clients', 'clients', false],
     ['office', 'Office expenses', 'office', true],
-    ['bank', 'Bank check', 'pay', true],
-    ['missed', 'Missed entries', 'pay', true],
     ['salary', 'Employees & salary', 'salary', true],
     ['attendance', 'Attendance', 'attendance', false],
     ['sheet', 'Sheet data', 'sheet', true],
@@ -1310,7 +1308,7 @@
   }
 
   // The dashboard needs the Apps Script code from this same release.
-  const NEEDED_API = '2026-12-10.1';
+  const NEEDED_API = '2026-12-10.2';
   const MIN_API = '2026-12-03.1'; // older than this: data would not load correctly
   function backendNotice() {
     if (DEMO || !S.user || !canWrite()) return '';
@@ -1341,7 +1339,7 @@
     if (ACCOUNT_PAGES.includes(r.page) && !seesAccounts()) { location.replace('#/' + homePage()); r = route(); }
     document.body.classList.remove('print-estimate');
     $$('.nav a').forEach((a) => a.classList.toggle('active', a.dataset.nav === r.page || ((r.page === 'employees' || r.page === 'expenses') && a.dataset.nav === 'salary')));
-    const views = { dashboard: viewDashboard, clients: r.id ? viewClient : viewClients, office: viewOffice, salary: viewSalary, employees: viewEmployee, bank: viewBank, missed: viewMissed, expenses: () => { ui('salary').tab = 'expenses'; return viewSalary(); }, sheet: viewSheet, settings: viewSettings, estimates: viewEstimates, attendance: viewAttendance, me: viewMe };
+    const views = { dashboard: viewDashboard, clients: r.id ? viewClient : viewClients, office: viewOffice, salary: viewSalary, employees: viewEmployee, expenses: () => { ui('salary').tab = 'expenses'; return viewSalary(); }, sheet: viewSheet, settings: viewSettings, estimates: viewEstimates, attendance: viewAttendance, me: viewMe };
     const fn = views[r.page] || views[homePage()];
     try {
       page.innerHTML = backendNotice() + fn(r.id);
@@ -3986,12 +3984,19 @@
     const st = ui('settings');
     const items = [['profile', 'My profile'], ['guide', 'Rules & Guides']];
     if (canWrite()) items.push(['lists', 'Dropdown lists'], ['accsheet', 'Accountant sheet & sync'], ['duplicates', 'Duplicates', findDuplicates().length]);
-    if (isAdmin()) items.push(['members', 'Members', S.users.length], ['company', 'Company'], ['attendance', 'Attendance'], ['notifications', 'Notifications'], ['import', 'Import data'], ['activity', 'Activity log']);
+    if (isAdmin()) items.push(['members', 'Members', S.users.length], ['company', 'Company'], ['attendance', 'Attendance'], ['notifications', 'Notifications'], ['import', 'Import data'], ['activity', 'Activity log'], ['fresh', 'Start fresh']);
     if (!items.some((i) => i[0] === st.tab)) st.tab = 'profile';
     let h = pageHead('Settings', '');
     h += tabs('settings', items, 'profile');
 
-    if (st.tab === 'guide') {
+    if (st.tab === 'fresh') {
+      h += '<div class="card"><div class="card-head"><h2>Start fresh — remove every entry</h2></div><div class="card-body">' +
+        '<p>Removes <b>every entry</b>: client payments and site costs, office expenses, salary payments, advances, employee expenses, paid expenses, attendance, leaves and uploaded bill links — in the dashboard <b>and</b> in the accountant\'s sheet (Day Book, Salary Sheet, every expense / ledger tab — the header rows stay; the “Details of …” tabs are not touched).</p>' +
+        '<p><b>Stays:</b> employees (name, designation, salary, joining date), clients (names and details), estimates, logins, sorting rules and guides.</p>' +
+        '<p><b>First</b> a full copy of the office sheet and the accountant\'s sheet is saved in your Google Drive (named “BACKUP …”). If that copy cannot be made, nothing is removed.</p>' +
+        '<p class="small muted">After this, every entry made in the dashboard goes to the client page, office expenses, salary slips, dashboard totals and the accountant\'s Day Book by itself.</p>' +
+        '<button class="btn danger" data-act="start-fresh">' + icon('trash') + 'Remove every entry and start fresh</button></div></div>';
+    } else if (st.tab === 'guide') {
       h += guideHtml();
     } else if (st.tab === 'profile') {
       const u = S.user;
@@ -4486,6 +4491,19 @@
           S.doubts = r.doubts || {};
           toast(note && note !== '✓' ? '❓ Marked to check' : '❓ Cleared'); renderPage();
         } catch (err) { toast(/Unknown action/.test(err.message) ? 'Paste the latest Code.gs and deploy a New version first' : err.message, true); }
+        break;
+      }
+      case 'start-fresh': {
+        const typed = prompt('This removes EVERY entry in the dashboard and the accountant\'s sheet (a backup copy is saved in Drive first).\n\nType DELETE ALL to confirm:');
+        if (typed === null) break;
+        if (typed.trim().toUpperCase() !== 'DELETE ALL') { toast('Not confirmed — nothing was removed', true); break; }
+        el.disabled = true; toast('Saving the backup copy and removing the entries… (about a minute)');
+        try {
+          const r = await api('startFresh', { confirm: typed });
+          await loadAll();
+          alert('Done — every entry is removed.\n\nBackup in your Google Drive:\n' + (r.backups || []).join('\n') + '\n\nCleared in the sheet: ' + (r.cleared || []).join(', '));
+          location.hash = '#/dashboard'; renderPage();
+        } catch (err) { toast(/Unknown action/.test(err.message) ? 'Paste the latest Code.gs and deploy a New version first' : err.message, true); el.disabled = false; }
         break;
       }
       case 'ignore-tab': {
