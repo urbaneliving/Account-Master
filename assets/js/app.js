@@ -62,6 +62,13 @@
     const p2 = (n) => String(n).padStart(2, '0');
     return { from: month + '-' + p2(cd), to: addMonths(month, 1) + '-' + p2(cd - 1) };
   }
+  // Money in (not from clients): who and what. Capital, loans and money given back are not income.
+  const MONEYIN_FROM = ['Director / owner', 'Employee', 'Vendor / supplier', 'Bank', 'Other'];
+  const MONEYIN_TYPES = ['Capital (owner’s money)', 'Loan', 'Advance returned', 'Refund', 'Other income'];
+  const MONEYIN_INCOME = ['Refund', 'Other income'];
+  // directors / owners: their money in the company is an account (given, paid for it, taken), not a salary advance
+  const LEDGER_RE = /\b(ceo|coo|cfo|cto|md|director|founder|co-?founder|partner|owner|proprietor|vp|vice president)\b/i;
+  const moneyInPerson = (ft) => ft === 'Director / owner' || ft === 'Employee';
   const cycleLabel = (month) => { const r = cycleRange(month); return fmtDate(r.from) + ' – ' + fmtDate(r.to); };
   const rangeTag = (month) => '<span class="badge" title="Salary month">' + esc(cycleLabel(month)) + '</span>';
   const monthOf = (d) => String(d || '').slice(0, 7);
@@ -316,6 +323,38 @@
       onChange(f, key) { monthFromDate(f, key); },
       beforeSave(r) { if (!r.salaryMonth) r.salaryMonth = cycleOf(r.date); },
     },
+    // Money in from anyone but a client (clients pay on their own page).
+    MoneyIn: {
+      title: 'Money received',
+      fields: [
+        { k: 'date', l: 'Date received', t: 'date', req: true, def: today },
+        { k: 'fromType', l: 'Received from', t: 'select', opts: MONEYIN_FROM, req: true, def: () => MONEYIN_FROM[0] },
+        { k: 'employeeId', l: 'Person', t: 'ref', ref: 'Employees', show: (f) => moneyInPerson(f.get('fromType')), hint: 'Directors / owners and staff are in Employees & salary' },
+        { k: 'fromName', l: 'Name', t: 'text', show: (f) => !moneyInPerson(f.get('fromType')), hint: 'e.g. the vendor, bank or person' },
+        { k: 'type', l: 'What is it?', t: 'select', opts: MONEYIN_TYPES, req: true, def: () => MONEYIN_TYPES[0] },
+        { k: 'amount', l: 'Amount (₹)', t: 'money', req: true },
+        { k: 'mode', l: 'Payment mode', t: 'select', list: 'paymentModes', def: () => 'Bank Transfer' },
+        { k: 'reference', l: 'Reference / UTR / Cheque no.', t: 'text' },
+        { k: 'notes', l: 'Notes', t: 'textarea', full: true },
+      ],
+      onChange(f, key) {
+        if (key === 'fromType' || key === '__init') {
+          const ft = f.get('fromType');
+          if (ft === 'Employee' && !f.touched('type') && f.isNew) f.set('type', 'Advance returned');
+          if (/Director/.test(ft) && !f.touched('type') && f.isNew) f.set('type', MONEYIN_TYPES[0]);
+        }
+      },
+      beforeSave(r) {
+        if (moneyInPerson(r.fromType)) {
+          if (!r.employeeId) throw new Error('Choose the person');
+          r.fromName = empName(r.employeeId);
+        } else {
+          r.employeeId = '';
+          if (!String(r.fromName || '').trim()) throw new Error('Write the name');
+        }
+        if (r.type === 'Advance returned' && r.fromType !== 'Employee') throw new Error('“Advance returned” is for an employee');
+      },
+    },
     // Conveyance / expense money given to an employee: it pays off their expenses, not their salary.
     ExpensePayments: {
       title: 'Paid expense',
@@ -396,6 +435,7 @@
     if (!keys.length) return '';
     const T = [['ClientWork', 'Site cost', (r) => '#/clients/' + encodeURIComponent(r.clientId), (r) => clientName(r.clientId) + ' · ' + (r.description || '')],
       ['ClientPayments', 'Client payment', (r) => '#/clients/' + encodeURIComponent(r.clientId), (r) => clientName(r.clientId)],
+      ['MoneyIn', 'Money in', () => '#/moneyin', (r) => (r.fromName || '') + ' · ' + r.type],
       ['OfficeExpenses', 'Office expense', () => '#/office', (r) => [r.category, r.description].filter(Boolean).join(' · ')],
       ['SalaryAdvances', 'Advance', (r) => '#/employees/' + encodeURIComponent(r.employeeId), (r) => empName(r.employeeId)],
       ['SalaryPayments', 'Salary paid', (r) => '#/employees/' + encodeURIComponent(r.employeeId), (r) => empName(r.employeeId) + ' · ' + fmtMonth(r.salaryMonth)],
@@ -515,11 +555,14 @@
     const manual = pay ? num(pay.deduction) : 0;
     const deduction = manual || leaveCut;
     const expenses = sum(exp, 'amount');
-    const advances = sum(adv, 'amount');
+    // an advance the employee gave back (Money in) lowers the advances of the salary month of that date
+    const ret = (src.ret || []).filter((x) => cycleOf(x.date) === month);
+    const returned = round2(sum(ret, 'amount'));
+    const advances = round2(sum(adv, 'amount') - returned);
     const bonus = pay ? num(pay.bonus) : 0;
     const net = round2(base + expenses - advances - deduction + bonus);
     const paid = pay ? num(pay.paidAmount) : 0;
-    return { emp, month, exp, adv, pay, base, offSheet, offBefore: offSheet && !monthSheet ? nextSheet : '', expenses, advances, deduction, leaveDays, absentDays, joinDays, leaveCut: manual ? 0 : leaveCut, fromSheet: !!sheet, bonus, net, paid, balance: round2(net - paid) };
+    return { emp, month, exp, adv, ret, returned, pay, base, offSheet, offBefore: offSheet && !monthSheet ? nextSheet : '', expenses, advances, deduction, leaveDays, absentDays, joinDays, leaveCut: manual ? 0 : leaveCut, fromSheet: !!sheet, bonus, net, paid, balance: round2(net - paid) };
   }
   // Month-wise: the salary month is always the month of the date. When the form
   // is opened from a past month's page, the date starts in that month.
@@ -539,7 +582,7 @@
   // exists, a month's left-over expenses and anything taken beyond its salary move on to the next month.
   function salaryWithCarry(emp, month, src) {
     const cur = cycleOf(today());
-    const used = [].concat(src.exp, src.adv, src.pays, src.exppays || []).map((x) => x.salaryMonth).filter((m) => /^\d{4}-\d{2}$/.test(m || '')).sort();
+    const used = [].concat(src.exp, src.adv, src.pays, src.exppays || [], (src.ret || []).map((x) => ({ salaryMonth: cycleOf(x.date) }))).map((x) => x.salaryMonth).filter((m) => /^\d{4}-\d{2}$/.test(m || '')).sort();
     let start = addMonths(month, -18);
     if (used.length && used[0] > start) start = used[0];
     if (start > month) start = month;
@@ -580,8 +623,10 @@
   // salary earned (Salary Sheet months) and money taken from it — and who owes whom.
   const LEDGER_KIND = { gave: ['Given to company', 'good'], paid: ['Paid for company', 'accent'], salary: ['Salary earned', 'accent'], took: ['Taken from company', 'warn'] };
   function ledgerCard(e, page) {
-    const list = (S.personLedger || {})[e.id];
-    if (!list || !list.length) return '';
+    const given = rows('MoneyIn').filter((x) => x.employeeId === e.id && x.type !== 'Advance returned')
+      .map((x) => ({ date: x.date, kind: 'gave', amount: num(x.amount), text: x.type + (x.mode ? ' · ' + x.mode : '') + (x.notes ? ' · ' + x.notes : ''), ref: x.id }));
+    const list = ((S.personLedger || {})[e.id] || []).concat(given).sort((a, b) => String(a.date).localeCompare(String(b.date)));
+    if (!list.length) return '';
     const first = String(e.name || '').split(/\s+/)[0];
     const t = { gave: 0, paid: 0, salary: 0, took: 0 };
     let run = 0;
@@ -662,7 +707,10 @@
   function slipRows(s, month, mine) {
     const r = (label, v, cls) => '<span>' + label + '</span><span class="num' + (cls ? ' ' + cls : '') + '">' + v + '</span>';
     let h = r('Base salary' + (s.offSheet ? ' <span class="small muted">(' + (s.offBefore ? 'not on the Salary Sheet yet — first sheet ' + esc(fmtMonth(s.offBefore)) + ' does not list them' : 'not on the ' + esc(fmtMonth(month)) + ' Salary Sheet') + ')</span>' : ''), inr(s.base));
-    if (s.advances) h += r('− Advances (' + s.adv.length + ')', inr(s.advances), 'neg');
+    if (s.returned) {
+      if (s.adv.length) h += r('− Advances (' + s.adv.length + ')', inr(round2(s.advances + s.returned)), 'neg');
+      h += r('+ Advance returned (' + s.ret.length + ')', inr(s.returned), 'pos');
+    } else if (s.advances) h += r('− Advances (' + s.adv.length + ')', inr(s.advances), 'neg');
     if (s.overIn) h += r('− Taken more than ' + esc(fmtMonth(s.overFrom)) + ' salary', inr(s.overIn), 'neg');
     if (s.deduction) h += r('− ' + (s.leaveCut ? [s.absentDays ? 'Leave / absent (' + s.absentDays + ' day' + (s.absentDays === 1 ? '' : 's') + ')' : '', s.joinDays ? 'Joined ' + fmtDate(s.emp.joiningDate) + ' (' + s.joinDays + ' day' + (s.joinDays === 1 ? '' : 's') + ' before joining)' : '', !s.absentDays && !s.joinDays ? 'Part month (as per Salary Sheet)' : ''].filter(Boolean).join(' + ') : 'Other deduction'), inr(s.deduction), 'neg');
     if (s.bonus) h += r('+ Bonus / incentive', inr(s.bonus), 'pos');
@@ -694,7 +742,7 @@
   }
   function salaryFor(emp, month) {
     const mine = (t) => rows(t).filter((x) => x.employeeId === emp.id);
-    return salaryWithCarry(emp, month, { exp: mine('EmployeeExpenses'), adv: mine('SalaryAdvances'), pays: mine('SalaryPayments'), exppays: mine('ExpensePayments'), sheet: S.salarySheet, leaves: (S.leaveDays || []).filter((l) => l.employeeId === emp.id) });
+    return salaryWithCarry(emp, month, { exp: mine('EmployeeExpenses'), adv: mine('SalaryAdvances'), pays: mine('SalaryPayments'), exppays: mine('ExpensePayments'), ret: mine('MoneyIn').filter((x) => x.type === 'Advance returned'), sheet: S.salarySheet, leaves: (S.leaveDays || []).filter((l) => l.employeeId === emp.id) });
   }
 
   function salaryEmployees(month) {
@@ -727,6 +775,9 @@
   function cashFlow(p) {
     const f = (t, k) => rows(t).filter((r) => inRange(r[k || 'date'], p));
     const received = sum(f('ClientPayments'), 'amount');
+    const mi = f('MoneyIn');
+    const otherIn = sum(mi, 'amount');
+    const capital = sum(mi.filter((x) => !MONEYIN_INCOME.includes(x.type) && x.type !== 'Advance returned'), 'amount');
     const work = f('ClientWork');
     const labour = sum(work.filter((w) => w.costType === 'Labour'), 'amount');
     const material = sum(work.filter((w) => w.costType === 'Material'), 'amount');
@@ -741,7 +792,7 @@
     const office = sum(f('OfficeExpenses'), 'amount') + officeViaSalary;
     const salary = sum(f('SalaryPayments', 'paidDate'), 'paidAmount') - officeViaSalary;
     const out = labour + material + workOther + office + advances + salary;
-    return { received, labour, material, workOther, office, advances, salary, out, net: received - out };
+    return { received, otherIn, capital, labour, material, workOther, office, advances, salary, out, net: received + otherIn - out };
   }
 
   // ---------------------------------------------------------------------------
@@ -749,7 +800,7 @@
   // ---------------------------------------------------------------------------
   const SAFE_RETRY = ['bootstrap', 'save', 'remove', 'removeMany', 'dayBookSync', 'dayBookPreview', 'attendanceList', 'estimatesList', 'estimateGet', 'sheetTabs', 'audit', 'docList', 'leaveList', 'guidesList'];
   const newRecordId = (table) => {
-    const pre = { Clients: 'CL', ClientWork: 'CW', ClientPayments: 'CP', OfficeExpenses: 'OE', Employees: 'EM', EmployeeExpenses: 'EX', SalaryAdvances: 'AD', SalaryPayments: 'SP' }[table];
+    const pre = { Clients: 'CL', ClientWork: 'CW', ClientPayments: 'CP', OfficeExpenses: 'OE', Employees: 'EM', EmployeeExpenses: 'EX', SalaryAdvances: 'AD', SalaryPayments: 'SP', ExpensePayments: 'EP', MoneyIn: 'MI' }[table];
     if (!pre) return '';
     const d = new Date(); const p2 = (n) => String(n).padStart(2, '0');
     const abc = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'; const rnd = new Uint8Array(6); crypto.getRandomValues(rnd);
@@ -1284,12 +1335,13 @@
     ['estimates', 'Estimates', 'estimate', false],
     ['clients', 'Clients', 'clients', false],
     ['office', 'Office expenses', 'office', true],
+    ['moneyin', 'Money in', 'pay', true],
     ['salary', 'Employees & salary', 'salary', true],
     ['attendance', 'Attendance', 'attendance', false],
     ['sheet', 'Sheet data', 'sheet', true],
     ['settings', 'Settings', 'settings', false],
   ];
-  const ACCOUNT_PAGES = ['dashboard', 'office', 'salary', 'employees', 'expenses', 'sheet', 'bank', 'missed'];
+  const ACCOUNT_PAGES = ['dashboard', 'office', 'moneyin', 'salary', 'employees', 'expenses', 'sheet', 'bank', 'missed'];
   const homePage = () => (seesAccounts() ? 'dashboard' : 'me');
 
   function route() {
@@ -1314,7 +1366,7 @@
   }
 
   // The dashboard needs the Apps Script code from this same release.
-  const NEEDED_API = '2026-12-10.3';
+  const NEEDED_API = '2026-12-10.4';
   const MIN_API = '2026-12-03.1'; // older than this: data would not load correctly
   function backendNotice() {
     if (DEMO || !S.user || !canWrite()) return '';
@@ -1345,7 +1397,7 @@
     if (ACCOUNT_PAGES.includes(r.page) && !seesAccounts()) { location.replace('#/' + homePage()); r = route(); }
     document.body.classList.remove('print-estimate');
     $$('.nav a').forEach((a) => a.classList.toggle('active', a.dataset.nav === r.page || ((r.page === 'employees' || r.page === 'expenses') && a.dataset.nav === 'salary')));
-    const views = { dashboard: viewDashboard, clients: r.id ? viewClient : viewClients, office: viewOffice, salary: viewSalary, employees: viewEmployee, expenses: () => { ui('salary').tab = 'expenses'; return viewSalary(); }, sheet: viewSheet, settings: viewSettings, estimates: viewEstimates, attendance: viewAttendance, me: viewMe };
+    const views = { dashboard: viewDashboard, clients: r.id ? viewClient : viewClients, office: viewOffice, moneyin: viewMoneyIn, salary: viewSalary, employees: viewEmployee, expenses: () => { ui('salary').tab = 'expenses'; return viewSalary(); }, sheet: viewSheet, settings: viewSettings, estimates: viewEstimates, attendance: viewAttendance, me: viewMe };
     const fn = views[r.page] || views[homePage()];
     try {
       page.innerHTML = backendNotice() + fn(r.id);
@@ -1401,6 +1453,7 @@
     }
     h += '<div class="kpis">' +
       kpi('Received from clients', inr(cf.received), plural(rows('ClientPayments').filter((r) => inRange(r.date, p)).length, 'payment')) +
+      '<a href="#/moneyin" style="color:inherit">' + kpi('Other money in', inr(cf.otherIn), cf.capital ? inr(cf.capital) + ' capital / loan' : 'capital, loan, refund…') + '</a>' +
       kpi('Total spent', inr(cf.out), 'Site work, office & salary') +
       kpi('Net cash flow', inr(cf.net), cf.net >= 0 ? 'More in than out' : 'More out than in', cf.net >= 0 ? 'good' : 'bad') +
       kpi('Client dues', inr(dues), clients.filter((x) => x.due > 0).length + ' clients still to pay', dues > 0 ? 'bad' : '') +
@@ -1441,6 +1494,7 @@
 
     const feed = [];
     rows('ClientPayments').forEach((r) => feed.push([r, 'Received', clientName(r.clientId), r.amount, 'pos']));
+    rows('MoneyIn').forEach((r) => feed.push([r, 'Money in', (r.fromName || empName(r.employeeId)) + ' · ' + r.type, r.amount, 'pos']));
     rows('ClientWork').forEach((r) => feed.push([r, r.costType, clientName(r.clientId) + (r.description ? ' · ' + r.description : ''), r.amount, 'neg']));
     rows('OfficeExpenses').forEach((r) => feed.push([r, 'Office', r.category + (r.description ? ' · ' + r.description : ''), r.amount, 'neg']));
     rows('EmployeeExpenses').forEach((r) => feed.push([r, 'Emp. expense', empName(r.employeeId) + ' · ' + r.expenseType, r.amount, 'neg']));
@@ -1471,7 +1525,7 @@
     for (let i = 5; i >= 0; i--) months.push(addMonths(endM, -i));
     const series = months.map((mm) => {
       const cf = cashFlow({ from: mm + '-01', to: monthEnd(mm) });
-      return { m: mm, in: cf.received, out: cf.out };
+      return { m: mm, in: cf.received + cf.otherIn, out: cf.out };
     });
     drawFlowChart($('#flow-chart'), series);
   };
@@ -1684,6 +1738,33 @@
   // ---------------------------------------------------------------------------
   // Office expenses
   // ---------------------------------------------------------------------------
+  // Money in from anyone but a client: owner's capital, loans, refunds, advances given back, other income.
+  function viewMoneyIn() {
+    const st = ui('moneyin');
+    const p = periodRange(st);
+    const inPeriod = rows('MoneyIn').filter((r) => inRange(r.date, p));
+    const filtered = inPeriod.filter((r) => (!st.type || r.type === st.type) && (!st.from || r.fromType === st.from) && matchQ('moneyin', r.fromName, r.type, r.reference, r.notes, r.mode));
+    const byType = {};
+    inPeriod.forEach((r) => { byType[r.type] = (byType[r.type] || 0) + num(r.amount); });
+    const clientIn = sum(rows('ClientPayments').filter((r) => inRange(r.date, p)), 'amount');
+    let h = pageHead('Money in', 'Money the company received from anyone but a client — owner’s capital, loans, refunds, advances given back, other income. Client payments are on each client’s page.', csvBtn('moneyin') + addBtn('MoneyIn', 'Add money received'));
+    h += '<div class="filters">' + periodControls('moneyin') + searchFilter('moneyin', 'Search…') +
+      selectFilter('moneyin', 'from', 'Everyone', MONEYIN_FROM.map((x) => [x, x])) + selectFilter('moneyin', 'type', 'All types', MONEYIN_TYPES.map((x) => [x, x])) + '</div>';
+    h += '<div class="chips"><div class="chip"><span class="k">Total (not clients)</span><span class="v num">' + inr(sum(inPeriod, 'amount')) + '</span></div>' +
+      Object.keys(byType).sort((a, b) => byType[b] - byType[a]).map((k) => '<div class="chip"><span class="k">' + esc(k) + '</span><span class="v num">' + inr(byType[k]) + '</span></div>').join('') +
+      '<div class="chip"><span class="k">From clients (same period)</span><span class="v num">' + inr(clientIn) + '</span></div></div>';
+    h += '<div class="card">' + dataTable('moneyin', [
+      { k: 'date', l: 'Date', f: (r) => esc(fmtDate(r.date)), csv: (r) => r.date },
+      { k: 'from', l: 'Received from', primary: true, v: (r) => r.fromName || empName(r.employeeId), f: (r) => (r.employeeId ? '<a href="#/employees/' + encodeURIComponent(r.employeeId) + '"><b>' + esc(empName(r.employeeId)) + '</b></a>' : '<b>' + esc(r.fromName) + '</b>') + '<div class="cell-sub">' + esc(r.fromType) + '</div>' },
+      { k: 'type', l: 'Type', f: (r) => '<span class="badge ' + (MONEYIN_INCOME.includes(r.type) ? 'good' : '') + '">' + esc(r.type) + '</span>' + (r.notes ? '<div class="cell-sub">' + esc(r.notes) + '</div>' : '') },
+      { k: 'mode', l: 'Mode', f: (r) => esc(r.mode || '') + (r.reference ? '<div class="cell-sub">' + esc(r.reference) + '</div>' : '') },
+      { k: 'createdBy', l: 'Added by', f: (r) => esc(userName(r.createdBy)) },
+      { k: 'amount', l: 'Amount', r: true, total: true, v: (r) => num(r.amount), f: (r) => '<span class="pos">' + inr(r.amount) + '</span>' },
+    ], filtered, { actions: (r) => rowActions('MoneyIn', r), name: 'Money in', sort: { k: 'date', dir: 'desc' }, empty: 'No money received in this period' }) + '</div>';
+    h += '<p class="small muted">Capital and loans are not income: they show in cash flow (Dashboard → Net cash flow) and, for a director, in their “Account with the company”. An advance given back lowers that employee’s advances in the salary month of its date. Refunds and other income count as money in.</p>';
+    return h;
+  }
+
   function viewOffice() {
     const st = ui('office');
     const p = periodRange(st);
@@ -2237,7 +2318,7 @@
     }
 
     h += '<div class="filters"><input class="input" type="month" data-filter="month" value="' + esc(month) + '" aria-label="Month">' + rangeTag(month) +
-      addBtn('EmployeeExpenses', 'Add expense', { employeeId: e.id, salaryMonth: month }) + addBtn('ExpensePayments', 'Paid expense', { employeeId: e.id, salaryMonth: month }) + addBtn('SalaryAdvances', 'Give advance', { employeeId: e.id, salaryMonth: month }) + '</div>';
+      addBtn('EmployeeExpenses', 'Add expense', { employeeId: e.id, salaryMonth: month }) + addBtn('ExpensePayments', 'Paid expense', { employeeId: e.id, salaryMonth: month }) + addBtn('MoneyIn', LEDGER_RE.test(e.designation || '') ? 'Money given to company' : 'Advance returned', LEDGER_RE.test(e.designation || '') ? { fromType: 'Director / owner', employeeId: e.id } : { fromType: 'Employee', employeeId: e.id, type: 'Advance returned' }) + addBtn('SalaryAdvances', 'Give advance', { employeeId: e.id, salaryMonth: month }) + '</div>';
 
     const status = slipStatus(s);
     h += '<div class="two-col"><div class="card"><div class="card-head"><h2>Salary slip · ' + esc(fmtMonth(month)) + ' <span class="small muted">(' + esc(cycleLabel(month)) + ')</span></h2>' + statusBadge(status) + '</div><div class="card-body"><div class="breakdown">' +
@@ -3315,7 +3396,7 @@
   // ---------------------------------------------------------------------------
   function mySalary(month) {
     const me = S.me;
-    return salaryWithCarry(me.employee, month, { exp: me.expenses || [], adv: me.advances || [], pays: me.payments || [], exppays: me.expensePayments || [], sheet: me.salarySheet, leaves: me.leaveDays || [] });
+    return salaryWithCarry(me.employee, month, { exp: me.expenses || [], adv: me.advances || [], pays: me.payments || [], exppays: me.expensePayments || [], ret: (me.moneyIn || []).filter((x) => x.type === 'Advance returned'), sheet: me.salarySheet, leaves: me.leaveDays || [] });
   }
 
   function viewMe() {
@@ -4779,7 +4860,7 @@
         designations: ['CEO', 'COO', 'Account Executive', 'IT Manager', 'Sales Executive', 'Site Supervisor', 'Designer', 'Office Assistant', 'Helper'],
       },
     };
-    const TABLE_NAMES = ['Clients', 'ClientWork', 'ClientPayments', 'OfficeExpenses', 'Employees', 'EmployeeExpenses', 'SalaryAdvances', 'SalaryPayments'];
+    const TABLE_NAMES = ['Clients', 'ClientWork', 'ClientPayments', 'OfficeExpenses', 'Employees', 'EmployeeExpenses', 'SalaryAdvances', 'SalaryPayments', 'ExpensePayments', 'MoneyIn'];
     const PREFIX = { Clients: 'CL', ClientWork: 'CW', ClientPayments: 'CP', OfficeExpenses: 'OE', Employees: 'EM', EmployeeExpenses: 'EX', SalaryAdvances: 'AD', SalaryPayments: 'SP' };
     let db = null;
 

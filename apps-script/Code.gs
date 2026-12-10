@@ -7,7 +7,7 @@
  * the Web App URL in assets/js/config.js.
  */
 
-const API_VERSION = '2026-12-10.3';
+const API_VERSION = '2026-12-10.4';
 const DOCS_FOLDER = 'Urbane Living - Client Documents';
 const MAX_DOC_BYTES = 10 * 1024 * 1024;
 const SPREADSHEET_ID = '1MAtOq_XKFCRWr7cMFMWYiEVXl71C9tokYj2NCeA2pkQ';
@@ -90,6 +90,14 @@ const SCHEMA = {
     required: ['date', 'employeeId', 'amount', 'salaryMonth'],
     refs: { employeeId: 'Employees' },
   },
+  // Money that comes in from anyone but a client: the owner's capital, a loan, a refund,
+  // an advance an employee gives back, other income.
+  MoneyIn: {
+    editable: true, prefix: 'MI',
+    fields: 'id date:date fromType employeeId fromName type amount:number mode reference notes ' + META_FIELDS,
+    required: ['date', 'fromType', 'type', 'amount'],
+    refs: { employeeId: 'Employees' },
+  },
   Estimates: {
     fields: 'id estimateNo version:number isOriginal estimateDate:date clientName clientPhone clientAddress grandTotal:number status clientId data logs ' + META_FIELDS,
   },
@@ -111,7 +119,7 @@ const SCHEMA = {
 // Records that block deletion of a parent row.
 const CHILDREN = {
   Clients: [['ClientWork', 'clientId'], ['ClientPayments', 'clientId'], ['EmployeeExpenses', 'clientId']],
-  Employees: [['EmployeeExpenses', 'employeeId'], ['SalaryAdvances', 'employeeId'], ['SalaryPayments', 'employeeId'], ['ExpensePayments', 'employeeId']],
+  Employees: [['EmployeeExpenses', 'employeeId'], ['SalaryAdvances', 'employeeId'], ['SalaryPayments', 'employeeId'], ['ExpensePayments', 'employeeId'], ['MoneyIn', 'employeeId']],
 };
 
 const DEFAULT_SETTINGS = {
@@ -917,7 +925,7 @@ function sheetTabs_(name, isAdmin) {
   const res = sheetTabRows_(tabSheet_(name));
   return Object.assign(res, { tabs: tabs, appTabs: appTabs, name: name, readOnly: appTabs.indexOf(name) >= 0, fromFile: other && otherTabs.indexOf(name) >= 0 ? other.getName() : '', oldCopy: !!(other && otherTabs.indexOf(name) >= 0 && ss.getSheetByName(name)) });
 }
-const APP_VIEW_TABS_ = ['SalaryPayments', 'SalaryAdvances', 'EmployeeExpenses', 'ExpensePayments', 'ClientPayments', 'ClientWork', 'OfficeExpenses', 'Clients', 'Attendance', 'LeaveRequests', 'Documents'];
+const APP_VIEW_TABS_ = ['SalaryPayments', 'SalaryAdvances', 'EmployeeExpenses', 'ExpensePayments', 'MoneyIn', 'ClientPayments', 'ClientWork', 'OfficeExpenses', 'Clients', 'Attendance', 'LeaveRequests', 'Documents'];
 function sheetTabRows_(sh) {
   const total = sh.getLastRow();
   const lastCol = Math.min(sh.getLastColumn(), 60);
@@ -1072,7 +1080,7 @@ function mySelf_(user) {
       id: e.id, empCode: e.empCode, name: e.name, designation: e.designation, phone: e.phone, email: e.email, joiningDate: e.joiningDate,
       monthlySalary: e.monthlySalary, perKmRate: e.perKmRate, status: e.status, bankDetails: e.bankDetails, settledTill: e.settledTill,
     },
-    expenses: mine('EmployeeExpenses'), advances: mine('SalaryAdvances'), payments: mine('SalaryPayments'), expensePayments: mine('ExpensePayments'),
+    expenses: mine('EmployeeExpenses'), advances: mine('SalaryAdvances'), payments: mine('SalaryPayments'), expensePayments: mine('ExpensePayments'), moneyIn: mine('MoneyIn'),
     salarySheet: (function () {
       const all = salarySheetMonths_(); const key = String(e.name).trim().split(/\s+/)[0].toLowerCase(); const out = {};
       Object.keys(all).forEach(function (mo) { if (all[mo][key]) { const o = {}; o[key] = all[mo][key]; out[mo] = o; } });
@@ -1530,7 +1538,7 @@ function authorizeDrive() {
 // from the Day Book import are not written back. The script owner needs edit
 // access to that spreadsheet.
 // ---------------------------------------------------------------------------
-const MIRROR_TABLES = ['ClientPayments', 'ClientWork', 'OfficeExpenses', 'SalaryAdvances', 'SalaryPayments', 'ExpensePayments'];
+const MIRROR_TABLES = ['ClientPayments', 'ClientWork', 'OfficeExpenses', 'SalaryAdvances', 'SalaryPayments', 'ExpensePayments', 'MoneyIn'];
 const MIRROR_HEAD = ['Date', 'DR', 'CR', 'Narration', 'Remarks', 'App Ref'];
 
 // Which spreadsheet holds the Day Book: the linked one if it has the tab, else
@@ -1589,6 +1597,7 @@ function mirrorRow_(table, r) {
     case 'OfficeExpenses': return [r.date, Number(r.amount) || 0, '', [r.description || r.category, r.paidTo].filter(String).join(' — ') + (r.mode ? ' (' + r.mode + ')' : ''), r.category];
     case 'SalaryAdvances': return [r.date, Number(r.amount) || 0, '', 'Being Payment to ' + (r.mode ? r.mode + ' ' : '') + emp(r.employeeId) + ' Advance', emp(r.employeeId) + ' Advance (' + monthName_(r.salaryMonth) + ')'];
     case 'ExpensePayments': return [r.date, Number(r.amount) || 0, '', 'Being Payment to ' + (r.mode ? r.mode + ' ' : '') + emp(r.employeeId) + ' Conveyance & Expense', emp(r.employeeId) + ' ( Conveyance & Expense ) for ' + monthName_(r.salaryMonth)];
+    case 'MoneyIn': { const who = r.employeeId ? emp(r.employeeId) : String(r.fromName || ''); const how = [r.mode, r.reference].filter(Boolean).join(' '); return [r.date, '', Number(r.amount) || 0, 'Received from ' + who + (how ? ' (' + how + ')' : ''), who + ' — ' + r.type]; }
     case 'SalaryPayments': return [r.paidDate, Number(r.paidAmount) || 0, '', 'Being Payment to ' + (r.mode ? r.mode + ' ' : '') + emp(r.employeeId) + ' Salary', emp(r.employeeId) + ' Salary for ' + monthName_(r.salaryMonth)];
   }
   return null;
@@ -1760,6 +1769,7 @@ function personLedger_(lines, expenseLines) {
     const re = new RegExp('\\b' + pat + '\\b' + (nums.length ? '|' + nums.join('|') : ''), 'i');
     const list = [];
     lines.forEach(function (l) {
+      if (/^MI-/.test(String(l.ref || ''))) return; // "Money in" typed in the dashboard: the dashboard shows it itself
       const nar = String(l.narration || ''), rem = String(l.remarks || '');
       const inNar = re.test(nar), inRem = re.test(rem);
       if (!inNar && !inRem) return;
@@ -2891,7 +2901,7 @@ function autoDoubts_(lines, rules) {
 // sheet — so the books can be typed again from the start. Employees, clients, estimates,
 // logins, rules and guides stay. A full copy of both files is saved in Drive first.
 // ---------------------------------------------------------------------------
-const FRESH_TABLES_ = ['ClientWork', 'ClientPayments', 'OfficeExpenses', 'EmployeeExpenses', 'SalaryAdvances', 'SalaryPayments', 'ExpensePayments', 'DayBookLinks', 'Attendance', 'LeaveRequests', 'Documents'];
+const FRESH_TABLES_ = ['MoneyIn', 'ClientWork', 'ClientPayments', 'OfficeExpenses', 'EmployeeExpenses', 'SalaryAdvances', 'SalaryPayments', 'ExpensePayments', 'DayBookLinks', 'Attendance', 'LeaveRequests', 'Documents'];
 const FRESH_SETTINGS_ = ['salarySheet', 'tabAdvances', 'tabSkipped', 'personLedger', 'bankPayees', 'autoDoubts', 'doubts', 'monthOverrides', 'tabIgnore', 'imports'];
 function clearBelow_(sh, headRow) {
   const last = sh.getLastRow();
