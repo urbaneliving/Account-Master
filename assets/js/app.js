@@ -4214,6 +4214,10 @@
         '<p><b>First</b> a full copy of the office sheet and the accountant\'s sheet is saved in your Google Drive (named “BACKUP …”). If that copy cannot be made, nothing is removed.</p>' +
         '<p class="small muted">After this, every entry made in the dashboard goes to the client page, office expenses, salary slips, dashboard totals and the accountant\'s Day Book by itself.</p>' +
         '<button class="btn danger" data-act="start-fresh">' + icon('trash') + 'Remove every entry and start fresh</button></div></div>';
+      const withEst = rows('Clients').filter((c) => num(c.approvedAmount));
+      h += '<div class="card" style="margin-top:16px"><div class="card-head"><h2>Clear client dues</h2></div><div class="card-body">' +
+        '<p>Client dues = approved estimate − money received. This empties the <b>Approved estimate</b> of every client (' + withEst.length + ' clients, ' + inr(sum(withEst, 'approvedAmount')) + '), so dues show ₹0. Client names, details and the Estimates page stay. Add a client\'s approved amount again from Edit on their page.</p>' +
+        '<button class="btn danger" data-act="clear-dues"' + (withEst.length ? '' : ' disabled') + '>' + icon('trash') + 'Clear approved estimates</button></div></div>';
     } else if (st.tab === 'guide') {
       h += guideHtml();
     } else if (st.tab === 'profile') {
@@ -4753,6 +4757,16 @@
           alert('Done — every entry is removed.\n\nBackup in your Google Drive:\n' + (r.backups || []).join('\n') + '\n\nCleared in the sheet: ' + (r.cleared || []).join(', '));
           location.hash = '#/dashboard'; renderPage();
         } catch (err) { toast(/Unknown action/.test(err.message) ? 'Paste the latest Code.gs and deploy a New version first' : err.message, true); el.disabled = false; }
+        break;
+      }
+      case 'clear-dues': {
+        const list0 = rows('Clients').filter((c) => num(c.approvedAmount));
+        if (!list0.length || !confirm('Empty the approved estimate of ' + list0.length + ' clients? Client dues will show ₹0.')) break;
+        el.disabled = true;
+        try {
+          for (const c of list0) await saveRecord('Clients', Object.assign({}, c, { approvedAmount: '' }));
+          toast('Approved estimates cleared — client dues are ₹0'); renderPage();
+        } catch (err) { toast(err.message, true); el.disabled = false; }
         break;
       }
       case 'ignore-tab': {
