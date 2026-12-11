@@ -7,7 +7,7 @@
  * the Web App URL in assets/js/config.js.
  */
 
-const API_VERSION = '2026-12-10.4';
+const API_VERSION = '2026-12-11.1';
 const DOCS_FOLDER = 'Urbane Living - Client Documents';
 const MAX_DOC_BYTES = 10 * 1024 * 1024;
 const SPREADSHEET_ID = '1MAtOq_XKFCRWr7cMFMWYiEVXl71C9tokYj2NCeA2pkQ';
@@ -44,24 +44,24 @@ const SCHEMA = {
   },
   ClientWork: {
     editable: true, prefix: 'CW',
-    fields: 'id date:date clientId workType costType description vendor qty:number unit rate:number amount:number billNo vendorPaid notes billFile ' + META_FIELDS,
+    fields: 'id date:date clientId workType costType description vendor qty:number unit rate:number amount:number billNo vendorPaid notes billFile account ' + META_FIELDS,
     required: ['date', 'clientId', 'costType', 'amount'],
     refs: { clientId: 'Clients' },
   },
   ClientPayments: {
     editable: true, prefix: 'CP',
-    fields: 'id date:date clientId amount:number mode reference notes ' + META_FIELDS,
+    fields: 'id date:date clientId amount:number mode reference notes account ' + META_FIELDS,
     required: ['date', 'clientId', 'amount'],
     refs: { clientId: 'Clients' },
   },
   OfficeExpenses: {
     editable: true, prefix: 'OE',
-    fields: 'id date:date category description amount:number mode paidTo billNo notes billFile ' + META_FIELDS,
+    fields: 'id date:date category description amount:number mode paidTo billNo notes billFile account ' + META_FIELDS,
     required: ['date', 'category', 'amount'],
   },
   Employees: {
     editable: true, prefix: 'EM',
-    fields: 'id empCode name designation phone email joiningDate:date monthlySalary:number perKmRate:number bankDetails status notes settledTill:month ' + META_FIELDS,
+    fields: 'id empCode name designation phone email joiningDate:date monthlySalary:number perKmRate:number bankDetails status notes settledTill:month salaryHistory ' + META_FIELDS,
     required: ['name', 'monthlySalary'],
   },
   EmployeeExpenses: {
@@ -72,13 +72,13 @@ const SCHEMA = {
   },
   SalaryAdvances: {
     editable: true, prefix: 'AD',
-    fields: 'id date:date employeeId amount:number mode salaryMonth:month notes monthSet ' + META_FIELDS,
+    fields: 'id date:date employeeId amount:number mode salaryMonth:month notes monthSet account ' + META_FIELDS,
     required: ['date', 'employeeId', 'amount', 'salaryMonth'],
     refs: { employeeId: 'Employees' },
   },
   SalaryPayments: {
     editable: true, prefix: 'SP',
-    fields: 'id salaryMonth:month employeeId baseSalary:number expenses:number advances:number deduction:number bonus:number netPayable:number paidAmount:number paidDate:date mode notes ' + META_FIELDS,
+    fields: 'id salaryMonth:month employeeId baseSalary:number expenses:number advances:number deduction:number bonus:number netPayable:number paidAmount:number paidDate:date mode notes account ' + META_FIELDS,
     required: ['salaryMonth', 'employeeId', 'paidAmount', 'paidDate'],
     refs: { employeeId: 'Employees' },
     unique: ['salaryMonth', 'employeeId'],
@@ -86,7 +86,7 @@ const SCHEMA = {
   // Conveyance / expense money paid to an employee: it pays off their expenses (not their salary).
   ExpensePayments: {
     editable: true, prefix: 'EP',
-    fields: 'id date:date employeeId amount:number mode salaryMonth:month notes monthSet ' + META_FIELDS,
+    fields: 'id date:date employeeId amount:number mode salaryMonth:month notes monthSet account ' + META_FIELDS,
     required: ['date', 'employeeId', 'amount', 'salaryMonth'],
     refs: { employeeId: 'Employees' },
   },
@@ -94,7 +94,7 @@ const SCHEMA = {
   // an advance an employee gives back, other income.
   MoneyIn: {
     editable: true, prefix: 'MI',
-    fields: 'id date:date fromType employeeId fromName type amount:number mode reference notes ' + META_FIELDS,
+    fields: 'id date:date fromType employeeId fromName type amount:number mode reference notes account ' + META_FIELDS,
     required: ['date', 'fromType', 'type', 'amount'],
     refs: { employeeId: 'Employees' },
   },
@@ -156,6 +156,8 @@ const DEFAULT_SETTINGS = {
     officeCategories: ['Office Rent', 'Electricity Bill', 'Water Bottle', 'Tea / Coffee / Milk / Sugar', 'Internet / Phone', 'Stationery', 'Cleaning', 'Repair & Maintenance', 'Other'],
     expenseTypes: ['Bike Travel (per km)', 'Fuel', 'Auto / Cab', 'Bus / Train', 'Food', 'Site Material', 'Mobile Recharge', 'Other'],
     paymentModes: ['Cash', 'UPI', 'Bank Transfer', 'Cheque', 'Card'],
+    // whose money: the company's bank, or a director's own bank / card (the company then owes them)
+    payAccounts: ['Company bank', 'Abhishek Mishra — own bank', 'Abhishek Mishra — credit card', 'Company cash'],
     designations: ['CEO', 'COO', 'Account Executive', 'IT Manager', 'Sales Executive', 'Site Supervisor', 'Designer', 'Office Assistant', 'Helper'],
   },
 };
@@ -775,6 +777,7 @@ function readSettingsRaw_() {
       else if (r.key === 'estimateCounter') s.estimateCounter = Number(v) || s.estimateCounter;
       else if (r.key === 'estimateTemplate') s.estimateTemplate = v;
       else if ((r.key === 'imports' || r.key === 'hiddenTabs' || r.key === 'leaveApprovers') && Array.isArray(v)) s[r.key] = v;
+      else if (r.key === 'accountOpening' && v && typeof v === 'object') s.accountOpening = v;
       else if (r.key === 'notifications') s.notifications = Object.assign(s.notifications, v, { events: Object.assign(s.notifications.events, v.events || {}) });
       else if (r.key.indexOf('list.') === 0 && Array.isArray(v)) s.lists[r.key.slice(5)] = v;
     } catch (e) { /* ignore malformed values */ }
@@ -844,6 +847,17 @@ function saveSettings_(user, settings) {
     const tpl = settings.estimateTemplate;
     if (tpl && JSON.stringify(tpl).length > 45000) throw err_('Template is too large');
     entries.push(['estimateTemplate', tpl || null]);
+  }
+  if (settings.accountOpening) {
+    // opening balance of each bank / card on a date (to match the statement's running balance)
+    const o = {};
+    Object.keys(settings.accountOpening).slice(0, 20).forEach(function (k) {
+      const x = settings.accountOpening[k] || {};
+      const d = String(x.date || '').trim();
+      if (d && !/^\d{4}-\d{2}-\d{2}$/.test(d)) throw err_('Invalid opening date');
+      o[String(k).slice(0, 80)] = { date: d, amount: Number(x.amount) || 0 };
+    });
+    entries.push(['accountOpening', o]);
   }
   if ('employeeSource' in settings) entries.push(['employeeSource', cleanSource_(settings.employeeSource, null)]);
   Object.keys(settings.lists || {}).forEach(function (k) {
@@ -1078,7 +1092,7 @@ function mySelf_(user) {
   return {
     employee: {
       id: e.id, empCode: e.empCode, name: e.name, designation: e.designation, phone: e.phone, email: e.email, joiningDate: e.joiningDate,
-      monthlySalary: e.monthlySalary, perKmRate: e.perKmRate, status: e.status, bankDetails: e.bankDetails, settledTill: e.settledTill,
+      monthlySalary: e.monthlySalary, perKmRate: e.perKmRate, status: e.status, bankDetails: e.bankDetails, settledTill: e.settledTill, salaryHistory: e.salaryHistory,
     },
     expenses: mine('EmployeeExpenses'), advances: mine('SalaryAdvances'), payments: mine('SalaryPayments'), expensePayments: mine('ExpensePayments'), moneyIn: mine('MoneyIn'),
     salarySheet: (function () {
@@ -1587,7 +1601,14 @@ function mirrorSheet_(cfg, noCreate) {
   return { sh: sh, refCol: refCol, name: ss.getName(), ss: ss };
 }
 
+// Paid from / received in a director's own bank or card: said in the Day Book line.
+function isCompanyAccount_(a) { return !a || /^company\b/i.test(String(a)); }
 function mirrorRow_(table, r) {
+  const row = mirrorRowRaw_(table, r);
+  if (row && !isCompanyAccount_(r.account)) row[3] = row[3] + ' [' + (row[2] ? 'received in ' : 'paid from ') + r.account + ']';
+  return row;
+}
+function mirrorRowRaw_(table, r) {
   const client = function (id) { const c = readTable_('Clients').filter(function (x) { return x.id === id; })[0]; return c ? c.name : ''; };
   const emp = function (id) { const e = readTable_('Employees').filter(function (x) { return x.id === id; })[0]; return e ? e.name : ''; };
   const pay = function (x) { return [x.mode, x.reference || x.billNo].filter(Boolean).join(' '); };
@@ -1769,7 +1790,7 @@ function personLedger_(lines, expenseLines) {
     const re = new RegExp('\\b' + pat + '\\b' + (nums.length ? '|' + nums.join('|') : ''), 'i');
     const list = [];
     lines.forEach(function (l) {
-      if (/^MI-/.test(String(l.ref || ''))) return; // "Money in" typed in the dashboard: the dashboard shows it itself
+      if (l.ref && !/^DB-/.test(String(l.ref))) return; // typed in the dashboard: the dashboard adds those itself
       const nar = String(l.narration || ''), rem = String(l.remarks || '');
       const inNar = re.test(nar), inRem = re.test(rem);
       if (!inNar && !inRem) return;

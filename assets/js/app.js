@@ -87,7 +87,9 @@
   const isAdmin = () => S.user && S.user.role === 'Admin';
   const ACCOUNTS_ROLES = ['Admin', 'Accountant', 'Viewer'];
   const seesAccounts = () => S.user && ACCOUNTS_ROLES.includes(S.user.role);
-  const list = (k) => (S.settings && S.settings.lists[k]) || [];
+  // Whose money each entry is: the company's bank / cash, or a director's own bank / credit card.
+  const DEF_ACCOUNTS = ['Company bank', 'Abhishek Mishra — own bank', 'Abhishek Mishra — credit card', 'Company cash'];
+  const list = (k) => (S.settings && S.settings.lists[k]) || (k === 'payAccounts' ? DEF_ACCOUNTS : []);
   const rows = (t) => S.data[t] || [];
   const byId = (t, id) => rows(t).find((r) => r.id === id);
   const clientName = (id) => { const c = byId('Clients', id); return c ? c.name : ''; };
@@ -230,6 +232,7 @@
         { k: 'rate', l: 'Rate (₹)', t: 'money' },
         { k: 'amount', l: 'Amount (₹)', t: 'money', req: true, hint: 'Auto = quantity × rate' },
         { k: 'vendorPaid', l: 'Paid to vendor?', t: 'select', opts: ['Paid', 'Unpaid'], def: () => 'Paid' },
+        accField('Paid from', (f) => f.get('vendorPaid') !== 'Unpaid'),
         { k: 'notes', l: 'Notes', t: 'textarea', full: true },
         { k: 'billFile', l: 'Bill / receipt photo (optional)', t: 'file', full: true },
       ],
@@ -246,6 +249,7 @@
         { k: 'clientId', l: 'Client', t: 'ref', ref: 'Clients', req: true },
         { k: 'amount', l: 'Amount (₹)', t: 'money', req: true },
         { k: 'mode', l: 'Payment mode', t: 'select', list: 'paymentModes', def: () => 'UPI' },
+        accField('Received in'),
         { k: 'reference', l: 'Reference / UTR / Cheque no.', t: 'text', full: true },
         { k: 'notes', l: 'Notes', t: 'textarea', full: true },
       ],
@@ -257,6 +261,7 @@
         { k: 'category', l: 'Category', t: 'select', list: 'officeCategories', req: true },
         { k: 'amount', l: 'Amount (₹)', t: 'money', req: true },
         { k: 'mode', l: 'Payment mode', t: 'select', list: 'paymentModes', def: () => 'Cash' },
+        accField('Paid from'),
         { k: 'description', l: 'Description', t: 'text', full: true, hint: 'e.g. October rent, 10 water bottles' },
         { k: 'paidTo', l: 'Paid to', t: 'text' },
         { k: 'billNo', l: 'Bill no.', t: 'text' },
@@ -272,7 +277,7 @@
         { k: 'phone', l: 'Mobile', t: 'tel' },
         { k: 'email', l: 'Email', t: 'email' },
         { k: 'joiningDate', l: 'Joining date', t: 'date' },
-        { k: 'monthlySalary', l: 'Monthly salary (₹)', t: 'money', req: true },
+        { k: 'monthlySalary', l: 'Monthly salary (₹)', t: 'money', req: true, hint: 'Salary went up from a month? Use “Change salary” on the employee’s page — older months keep the old salary' },
         { k: 'perKmRate', l: 'Bike rate per km (₹)', t: 'money', hint: 'Leave blank to use company rate' },
         { k: 'status', l: 'Status', t: 'select', opts: ['Active', 'Inactive'], def: () => 'Active' },
         { k: 'settledTill', l: 'Account clear till', t: 'month', hint: 'Salary, advances and expenses up to this month are settled with the employee — nothing before it is carried on' },
@@ -317,6 +322,7 @@
         { k: 'employeeId', l: 'Employee', t: 'ref', ref: 'Employees', req: true },
         { k: 'amount', l: 'Amount (₹)', t: 'money', req: true },
         { k: 'mode', l: 'Payment mode', t: 'select', list: 'paymentModes', def: () => 'Cash' },
+        accField('Paid from'),
         { k: 'salaryMonth', l: 'Deduct from salary of', t: 'month', req: true, def: thisMonth, hint: 'Set from the date (10th–9th). Change it to deduct it from another month.' },
         { k: 'notes', l: 'Notes', t: 'textarea', full: true },
       ],
@@ -334,6 +340,7 @@
         { k: 'type', l: 'What is it?', t: 'select', opts: MONEYIN_TYPES, req: true, def: () => MONEYIN_TYPES[0] },
         { k: 'amount', l: 'Amount (₹)', t: 'money', req: true },
         { k: 'mode', l: 'Payment mode', t: 'select', list: 'paymentModes', def: () => 'Bank Transfer' },
+        accField('Received in'),
         { k: 'reference', l: 'Reference / UTR / Cheque no.', t: 'text' },
         { k: 'notes', l: 'Notes', t: 'textarea', full: true },
       ],
@@ -363,6 +370,7 @@
         { k: 'employeeId', l: 'Employee', t: 'ref', ref: 'Employees', req: true },
         { k: 'amount', l: 'Amount paid (₹)', t: 'money', req: true, hint: 'Conveyance / expenses paid to the employee' },
         { k: 'mode', l: 'Payment mode', t: 'select', list: 'paymentModes', def: () => 'UPI' },
+        accField('Paid from'),
         { k: 'salaryMonth', l: 'Pays expenses of', t: 'month', req: true, def: () => addMonths(thisMonth(), -1), hint: 'Paid in November = October’s expenses. Anything paid beyond them is kept for the next expenses.' },
         { k: 'notes', l: 'Notes', t: 'textarea', full: true },
       ],
@@ -385,6 +393,7 @@
         { k: 'paidAmount', l: 'Amount paid (₹)', t: 'money', req: true },
         { k: 'paidDate', l: 'Paid on', t: 'date', req: true, def: today },
         { k: 'mode', l: 'Payment mode', t: 'select', list: 'paymentModes', def: () => 'Bank Transfer' },
+        accField('Paid from'),
         { k: 'notes', l: 'Notes', t: 'textarea', full: true },
       ],
       onChange(f, key) {
@@ -517,6 +526,29 @@
     });
     return n;
   }
+  // Paid from / received in: which bank, card or cash. The last one chosen is offered next time.
+  function accField(l, show) {
+    return { k: 'account', l: l, t: 'select', list: 'payAccounts', def: lastAccount, show: show, hint: 'Whose money: the company’s bank / cash, or a director’s own bank / credit card (the company then owes them)' };
+  }
+  function lastAccount() { const a = list('payAccounts'); const v = store.get('am_account'); return a.includes(v) ? v : (a[0] || ''); }
+  function accountOf(r) { return r.account || list('payAccounts')[0] || 'Company bank'; }
+  const isCompanyAcc = (a) => !a || /^company\b/i.test(a);
+
+  // Salary changes month by month: [{ from: '' | 'YYYY-MM', salary }], '' = from joining.
+  function salaryHist(emp) {
+    let h = [];
+    try { h = JSON.parse(emp.salaryHistory || '[]'); } catch (e) { h = []; }
+    if (!Array.isArray(h)) return [];
+    return h.filter((x) => x && /^(\d{4}-\d{2})?$/.test(x.from || '')).map((x) => ({ from: x.from || '', salary: num(x.salary) })).sort((a, b) => a.from.localeCompare(b.from));
+  }
+  function salaryAt(emp, m) {
+    const h = salaryHist(emp);
+    if (!h.length) return num(emp.monthlySalary);
+    let v = h[0].salary;
+    h.forEach((x) => { if (!x.from || x.from <= m) v = x.salary; });
+    return v;
+  }
+
   // Salary of one work month. Work done in October is paid in November, and
   // October's expenses, advances and leaves all count in October's salary.
   // If the accountant's Salary Sheet has that month, its salary and absent /
@@ -537,7 +569,7 @@
     const sheetMonths = Object.keys(src.sheet || {}).filter((mm) => (src.sheet[mm] || {})[key]).sort();
     const near = sheetMonths.find((mm) => mm > month); // months after the last Salary Sheet use today's salary
     const typedBase = pay && !/\[daybook\]/.test(pay.notes || '') && num(pay.baseSalary);
-    const base = offSheet ? 0 : sheet ? num(sheet.salary) : typedBase ? num(pay.baseSalary) : near ? num(src.sheet[near][key].salary) : pay && num(pay.baseSalary) ? num(pay.baseSalary) : num(emp.monthlySalary);
+    const base = offSheet ? 0 : sheet ? num(sheet.salary) : typedBase ? num(pay.baseSalary) : salaryHist(emp).length ? salaryAt(emp, month) : near ? num(src.sheet[near][key].salary) : pay && num(pay.baseSalary) ? num(pay.baseSalary) : num(emp.monthlySalary);
     const leaveDays = leaveDaysIn(src.leaves, month);
     const sheetAbsent = sheet ? num(sheet.absent) : 0;
     const absentDays = Math.max(sheetAbsent, leaveDays);
@@ -625,7 +657,21 @@
   function ledgerCard(e, page) {
     const given = rows('MoneyIn').filter((x) => x.employeeId === e.id && x.type !== 'Advance returned')
       .map((x) => ({ date: x.date, kind: 'gave', amount: num(x.amount), text: x.type + (x.mode ? ' · ' + x.mode : '') + (x.notes ? ' · ' + x.notes : ''), ref: x.id }));
-    const list = ((S.personLedger || {})[e.id] || []).concat(given).sort((a, b) => String(a.date).localeCompare(String(b.date)));
+    // entries typed in the dashboard: paid from his own bank / card, money that came into it, and what the company paid him
+    const first0 = String(e.name || '').trim().split(/\s+/)[0];
+    const hisAcc = (a) => first0.length >= 3 && !isCompanyAcc(a) && new RegExp('\\b' + first0.replace(/[.*+?^${}()|[\]\\]/g, '') + '\\b', 'i').test(a);
+    const typed = [];
+    moneyMoves().filter((x) => x.t !== 'MoneyIn' || x.rec.employeeId !== e.id).forEach((x) => {
+      if (hisAcc(x.account)) typed.push({ date: x.date, kind: x.dir < 0 ? 'paid' : 'took', amount: x.amount, text: x.text + ' · ' + x.account, ref: x.rec.id });
+      else if (x.who === e.id && x.dir < 0) typed.push({ date: x.date, kind: 'took', amount: x.amount, text: x.text + ' · ' + x.account, ref: x.rec.id });
+    });
+    // salary earned for the months paid in the dashboard (months in the Salary Sheet come from the sheet)
+    rows('SalaryPayments').filter((p) => p.employeeId === e.id && !((S.salarySheet || {})[p.salaryMonth] || {})[first0.toLowerCase()]).forEach((p) => {
+      const sx = salaryFor(e, p.salaryMonth);
+      const earned = round2(sx.base - sx.deduction + sx.bonus);
+      if (earned > 0) typed.push({ date: cycleRange(p.salaryMonth).to, kind: 'salary', amount: earned, text: 'Salary for ' + fmtMonth(p.salaryMonth), ref: p.id });
+    });
+    const list = ((S.personLedger || {})[e.id] || []).concat(given, typed).sort((a, b) => String(a.date).localeCompare(String(b.date)));
     if (!list.length) return '';
     const first = String(e.name || '').split(/\s+/)[0];
     const t = { gave: 0, paid: 0, salary: 0, took: 0 };
@@ -749,7 +795,7 @@
     return rows('Employees').filter((e) => {
       const hasRecords = ['EmployeeExpenses', 'SalaryAdvances', 'SalaryPayments'].some((t) => rows(t).some((x) => x.employeeId === e.id && x.salaryMonth === month));
       if (hasRecords) return true;
-      if (e.status !== 'Active' || !num(e.monthlySalary)) return false;
+      if (e.status !== 'Active' || !salaryAt(e, month)) return false;
       return !e.joiningDate || e.joiningDate <= cycleRange(month).to;
     });
   }
@@ -1186,6 +1232,7 @@
           throw new Error('This looks already entered: ' + twins.slice(0, 3).map((x) => fmtDate(x.date) + ' · ' + inr(x.amount) + (num(x.km) ? ' · ' + x.km + ' km' : '') + (x.notes && /\[daybook\]/.test(x.notes) ? ' (from the sheet)' : '') + (x.fromTo || x.description ? ' · ' + String(x.fromTo || x.description).slice(0, 40) : '')).join(' | ') + ' — if this is a different one, press ' + (isNew ? 'Add' : 'Save') + ' again.');
         }
         const saved = await saveRecord(table, out);
+        if (out.account) store.set('am_account', out.account);
         if (billFileObj) {
           try {
             const up = await api('docUpload', { recordTable: table, recordId: saved.id, kind: 'Bill / Invoice', name: billFileObj.name, mime: billFileObj.type || 'application/octet-stream', data: await readAsBase64(billFileObj) });
@@ -1336,12 +1383,13 @@
     ['clients', 'Clients', 'clients', false],
     ['office', 'Office expenses', 'office', true],
     ['moneyin', 'Money in', 'pay', true],
+    ['accounts', 'Banks & cards', 'pay', true],
     ['salary', 'Employees & salary', 'salary', true],
     ['attendance', 'Attendance', 'attendance', false],
     ['sheet', 'Sheet data', 'sheet', true],
     ['settings', 'Settings', 'settings', false],
   ];
-  const ACCOUNT_PAGES = ['dashboard', 'office', 'moneyin', 'salary', 'employees', 'expenses', 'sheet', 'bank', 'missed'];
+  const ACCOUNT_PAGES = ['dashboard', 'office', 'moneyin', 'accounts', 'salary', 'employees', 'expenses', 'sheet', 'bank', 'missed'];
   const homePage = () => (seesAccounts() ? 'dashboard' : 'me');
 
   function route() {
@@ -1366,7 +1414,7 @@
   }
 
   // The dashboard needs the Apps Script code from this same release.
-  const NEEDED_API = '2026-12-10.4';
+  const NEEDED_API = '2026-12-11.1';
   const MIN_API = '2026-12-03.1'; // older than this: data would not load correctly
   function backendNotice() {
     if (DEMO || !S.user || !canWrite()) return '';
@@ -1397,7 +1445,7 @@
     if (ACCOUNT_PAGES.includes(r.page) && !seesAccounts()) { location.replace('#/' + homePage()); r = route(); }
     document.body.classList.remove('print-estimate');
     $$('.nav a').forEach((a) => a.classList.toggle('active', a.dataset.nav === r.page || ((r.page === 'employees' || r.page === 'expenses') && a.dataset.nav === 'salary')));
-    const views = { dashboard: viewDashboard, clients: r.id ? viewClient : viewClients, office: viewOffice, moneyin: viewMoneyIn, salary: viewSalary, employees: viewEmployee, expenses: () => { ui('salary').tab = 'expenses'; return viewSalary(); }, sheet: viewSheet, settings: viewSettings, estimates: viewEstimates, attendance: viewAttendance, me: viewMe };
+    const views = { dashboard: viewDashboard, clients: r.id ? viewClient : viewClients, office: viewOffice, moneyin: viewMoneyIn, accounts: viewAccounts, salary: viewSalary, employees: viewEmployee, expenses: () => { ui('salary').tab = 'expenses'; return viewSalary(); }, sheet: viewSheet, settings: viewSettings, estimates: viewEstimates, attendance: viewAttendance, me: viewMe };
     const fn = views[r.page] || views[homePage()];
     try {
       page.innerHTML = backendNotice() + fn(r.id);
@@ -1739,6 +1787,69 @@
   // Office expenses
   // ---------------------------------------------------------------------------
   // Money in from anyone but a client: owner's capital, loans, refunds, advances given back, other income.
+  // Every rupee in or out, with the bank / card / cash it went through (entries typed in the dashboard and synced ones).
+  function moneyMoves() {
+    const out = [];
+    const add = (t, r, date, amt, dir, text, link, who) => {
+      if (!date || !num(amt)) return;
+      out.push({ id: t + ':' + r.id, t: t, rec: r, date: date, amount: num(amt), dir: dir, account: accountOf(r), text: text, link: link, who: who || '', at: r.createdAt || '' });
+    };
+    const emp = (id) => '#/employees/' + encodeURIComponent(id);
+    rows('ClientPayments').forEach((r) => add('ClientPayments', r, r.date, r.amount, 1, 'From client ' + clientName(r.clientId) + (r.reference ? ' · ' + r.reference : ''), '#/clients/' + encodeURIComponent(r.clientId)));
+    rows('MoneyIn').forEach((r) => add('MoneyIn', r, r.date, r.amount, 1, r.type + ' from ' + (r.fromName || empName(r.employeeId)) + (r.reference ? ' · ' + r.reference : ''), '#/moneyin', r.employeeId));
+    rows('ClientWork').filter((r) => r.vendorPaid !== 'Unpaid').forEach((r) => add('ClientWork', r, r.date, r.amount, -1, [r.vendor || r.costType, clientName(r.clientId), r.description].filter(Boolean).join(' · '), '#/clients/' + encodeURIComponent(r.clientId)));
+    rows('OfficeExpenses').forEach((r) => add('OfficeExpenses', r, r.date, r.amount, -1, 'Office · ' + [r.category, r.description, r.paidTo].filter(Boolean).join(' · '), '#/office'));
+    rows('SalaryAdvances').forEach((r) => add('SalaryAdvances', r, r.date, r.amount, -1, 'Advance to ' + empName(r.employeeId), emp(r.employeeId), r.employeeId));
+    rows('SalaryPayments').forEach((r) => add('SalaryPayments', r, r.paidDate, r.paidAmount, -1, 'Salary ' + fmtMonth(r.salaryMonth) + ' to ' + empName(r.employeeId), emp(r.employeeId), r.employeeId));
+    rows('ExpensePayments').forEach((r) => add('ExpensePayments', r, r.date, r.amount, -1, 'Expenses paid to ' + empName(r.employeeId), emp(r.employeeId), r.employeeId));
+    return out.sort((a, b) => a.date.localeCompare(b.date) || (b.dir - a.dir) || a.at.localeCompare(b.at));
+  }
+
+  // One page per bank / card / cash: date-wise in and out with a running balance, to tick off against the statement.
+  function viewAccounts() {
+    const st = ui('accounts');
+    const accs = list('payAccounts').slice();
+    const all = moneyMoves();
+    all.forEach((x) => { if (!accs.includes(x.account)) accs.push(x.account); });
+    if (!accs.includes(st.acc)) st.acc = accs[0];
+    const acc = st.acc;
+    const company = isCompanyAcc(acc);
+    const open = ((S.settings || {}).accountOpening || {})[acc] || { date: '', amount: 0 };
+    const mine = all.filter((x) => x.account === acc);
+    const counted = mine.filter((x) => !open.date || x.date >= open.date);
+    const before = mine.length - counted.length;
+    let run = num(open.amount);
+    const withRun = counted.map((x, i) => { run = round2(run + x.dir * x.amount); return Object.assign({ n: i, run: run }, x); });
+    const p = periodRange(st);
+    const shown = withRun.filter((x) => inRange(x.date, p)).filter((x) => (!st.dir || String(x.dir) === st.dir) && matchQ('accounts', x.text, x.date, x.t));
+    const startBal = round2(num(open.amount) + withRun.filter((x) => p.from && x.date < p.from).reduce((a, x) => a + x.dir * x.amount, 0));
+    const inP = withRun.filter((x) => inRange(x.date, p));
+    const tin = round2(inP.filter((x) => x.dir > 0).reduce((a, x) => a + x.amount, 0));
+    const tout = round2(inP.filter((x) => x.dir < 0).reduce((a, x) => a + x.amount, 0));
+    const close = round2(startBal + tin - tout);
+    const TNAME = { ClientPayments: 'Client payment', MoneyIn: 'Money in', ClientWork: 'Site cost', OfficeExpenses: 'Office', SalaryAdvances: 'Advance', SalaryPayments: 'Salary', ExpensePayments: 'Paid expense' };
+    let h = pageHead('Banks & cards', 'Every entry, by the bank / card / cash it went through — tick each line off against the statement. Choose “Paid from / Received in” on each entry; the last one used is offered next time.', csvBtn('accounts'));
+    h += '<div class="tabs" role="tablist">' + accs.map((a) => '<button role="tab" data-act="acc-tab" data-acc="' + esc(a) + '" class="' + (a === acc ? 'active' : '') + '">' + esc(a) +
+      '<span class="count">' + all.filter((x) => x.account === a).length + '</span></button>').join('') + '</div>';
+    h += '<div class="card" style="margin-bottom:12px"><div class="card-body"><div class="filters" style="margin:0;align-items:flex-end">' +
+      '<label class="field" style="margin:0">Opening balance date<input class="input" type="date" id="acc-open-date" value="' + esc(open.date || '') + '"' + (canWrite() ? '' : ' disabled') + '></label>' +
+      '<label class="field" style="margin:0">' + (company ? 'Opening balance (₹) as per statement' : 'Already owed to him on that date (₹)') + '<input class="input" type="number" step="0.01" id="acc-open-amt" value="' + esc(String(num(open.amount) || '')) + '"' + (canWrite() ? '' : ' disabled') + '></label>' +
+      (canWrite() ? '<button class="btn" data-act="acc-open">Save opening</button>' : '') + '</div>' +
+      '<p class="small muted" style="margin:8px 0 0">' + (company ? 'Balance = opening + money in − money out. It should match the statement’s balance on the same date.' : 'Money ' + esc(acc.split(/\s+—\s+/)[0]) + ' paid for the company from this account / card (out), less company money that came into it (in). It also shows in his “Account with the company”.') +
+      (before ? ' <b>' + before + ' entr' + (before === 1 ? 'y is' : 'ies are') + ' before the opening date and not counted.</b>' : '') + '</p></div></div>';
+    h += '<div class="filters">' + periodControls('accounts', 'this-fy') + searchFilter('accounts', 'Search…') + selectFilter('accounts', 'dir', 'In and out', [['1', 'Money in'], ['-1', 'Money out']]) + '</div>';
+    h += '<div class="kpis" style="margin-bottom:12px">' + kpi('Opening' + (p.from ? ' on ' + fmtDate(p.from) : ''), inr(startBal)) + kpi('Money in', inr(tin), inP.filter((x) => x.dir > 0).length + ' entries', 'good') +
+      kpi('Money out', inr(tout), inP.filter((x) => x.dir < 0).length + ' entries') + kpi(company ? 'Closing balance' : 'Net paid for company', inr(company ? close : -close), p.to ? 'on ' + fmtDate(p.to < today() ? p.to : today()) : '') + '</div>';
+    h += '<div class="card">' + dataTable('accounts', [
+      { k: 'date', l: 'Date', v: (x) => x.date + String(x.n).padStart(6, '0'), f: (x) => esc(fmtDate(x.date)), csv: (x) => x.date },
+      { k: 'text', l: 'Details', primary: true, f: (x) => '<a href="' + x.link + '">' + esc(x.text) + '</a><div class="cell-sub">' + esc(TNAME[x.t] || x.t) + (x.rec.mode ? ' · ' + esc(x.rec.mode) : '') + (/\[daybook\]/.test(x.rec.notes || '') ? ' · from the sheet' : '') + '</div>', csv: (x) => x.text },
+      { k: 'in', l: 'In', r: true, total: true, v: (x) => (x.dir > 0 ? x.amount : 0), f: (x) => (x.dir > 0 ? '<span class="pos">' + inr(x.amount) + '</span>' : '') },
+      { k: 'out', l: 'Out', r: true, total: true, v: (x) => (x.dir < 0 ? x.amount : 0), f: (x) => (x.dir < 0 ? '<span class="neg">' + inr(x.amount) + '</span>' : '') },
+      { k: 'run', l: 'Balance', r: true, v: (x) => x.run, f: (x) => inr(x.run) },
+    ], shown, { actions: (x) => rowActions(x.t, x.rec), name: acc, sort: { k: 'date', dir: 'asc' }, empty: 'No entries in this period' }) + '</div>';
+    return h;
+  }
+
   function viewMoneyIn() {
     const st = ui('moneyin');
     const p = periodRange(st);
@@ -2187,7 +2298,7 @@
         { k: 'phone', l: 'Mobile', f: (e) => esc(e.phone) },
         { k: 'joiningDate', l: 'Joined', f: (e) => esc(fmtDate(e.joiningDate)), csv: (e) => e.joiningDate },
         { k: 'perKmRate', l: 'Per km', r: true, v: (e) => num(e.perKmRate) || num(S.settings.company.perKmRate), f: (e) => inr(num(e.perKmRate) || num(S.settings.company.perKmRate)) },
-        { k: 'monthlySalary', l: 'Monthly salary', r: true, total: true, v: (e) => num(e.monthlySalary), f: (e) => inr(e.monthlySalary) },
+        { k: 'monthlySalary', l: 'Monthly salary', r: true, total: true, v: (e) => salaryAt(e, cycleOf(today())), f: (e) => inr(salaryAt(e, cycleOf(today()))) },
         { k: 'status', l: 'Status', f: (e) => statusBadge(e.status) },
       ], list_, { onRow: 'open-emp', actions: (e) => rowActions('Employees', e), name: 'Employees', sort: { k: 'name', dir: 'asc' }, empty: 'No employees yet' }) + '</div>';
     } else if (st.tab === 'expenses') {
@@ -2285,6 +2396,24 @@
     }
   };
 
+  // Salary from a month on: older months keep the old salary, newer ones use the new one.
+  function salaryHistCard(e) {
+    const h = salaryHist(e);
+    const cur = cycleOf(today());
+    const lines = h.length ? h : [{ from: '', salary: num(e.monthlySalary) }];
+    let out = '<div class="card" style="margin-bottom:16px"><div class="card-head"><h2>Salary history</h2><span class="small muted">now ' + inr(salaryAt(e, cur)) + '/month</span></div><div class="card-body">' +
+      '<div class="table-wrap"><table class="data"><thead><tr><th>From salary month</th><th class="r">Monthly salary</th><th></th></tr></thead><tbody>' +
+      lines.map((x, i) => '<tr><td>' + (x.from ? esc(fmtMonth(x.from)) + ' <span class="small muted">(' + esc(cycleLabel(x.from)) + ')</span>' : 'From joining' + (e.joiningDate ? ' (' + esc(fmtDate(e.joiningDate)) + ')' : '')) + '</td><td class="r num">' + inr(x.salary) + '</td><td class="r">' +
+        (canWrite() && h.length && x.from ? '<button class="btn ghost sm" data-act="sal-del" data-id="' + esc(e.id) + '" data-i="' + i + '">' + icon('trash') + '</button>' : '') + '</td></tr>').join('') + '</tbody></table></div>';
+    if (canWrite()) {
+      out += '<div class="filters" style="margin:12px 0 0;align-items:flex-end"><label class="field" style="margin:0">New salary from (salary month)<input class="input" type="month" id="sal-from" value="' + esc(cur) + '"></label>' +
+        '<label class="field" style="margin:0">New monthly salary (₹)<input class="input" type="number" id="sal-amt" min="1" step="1"></label>' +
+        '<button class="btn primary" data-act="sal-add" data-id="' + esc(e.id) + '">Change salary</button></div>' +
+        '<p class="small muted" style="margin:8px 0 0">Salary month = 10th to 9th (October = 10 Oct – 9 Nov). Months before the change keep the old salary. Clear the month to set the salary “From joining”.</p>';
+    }
+    return out + '</div></div>';
+  }
+
   function viewEmployee(id) {
     const e = byId('Employees', id);
     if (!e) return '<a class="back" href="#/salary">' + icon('back') + 'Employees & salary</a><div class="empty">Employee not found</div>';
@@ -2296,11 +2425,12 @@
 
     let h = '<a class="back no-print" href="#/salary">' + icon('back') + 'Employees & salary</a>';
     h += '<div class="card" style="margin-bottom:16px"><div class="detail-head"><div><h1>' + esc(e.name) + ' ' + statusBadge(e.status) + '</h1><div class="detail-meta">' +
-      [e.empCode, e.designation, e.phone && '📞 ' + e.phone, e.joiningDate && 'Joined ' + fmtDate(e.joiningDate), 'Salary ' + inr(e.monthlySalary) + '/month', 'Bike ' + inr(rate) + '/km']
+      [e.empCode, e.designation, e.phone && '📞 ' + e.phone, e.joiningDate && 'Joined ' + fmtDate(e.joiningDate), 'Salary ' + inr(salaryAt(e, cycleOf(today()))) + '/month', 'Bike ' + inr(rate) + '/km']
         .filter(Boolean).map((x) => '<span>' + esc(x) + '</span>').join('') + '</div></div>' +
       '<div class="page-actions">' + (canWrite() ? '<button class="btn" data-act="edit" data-t="Employees" data-id="' + esc(e.id) + '">' + icon('edit') + 'Edit</button>' : '') +
       '<button class="btn" data-act="print">' + icon('print') + 'Print</button></div></div></div>';
     h += ledgerCard(e, 'employee');
+    h += salaryHistCard(e);
     // older months whose salary was paid only in part: still owed to the employee
     // (only from the month before the first Salary Sheet: older months' records are not complete)
     const firstSheet = Object.keys(S.salarySheet || {}).sort()[0];
@@ -3422,7 +3552,7 @@
     const status = slipStatus(s);
     h += ledgerCard(e, 'me');
     h += '<div class="filters"><input class="input" type="month" data-filter="month" value="' + esc(st.month) + '" aria-label="Month">' + rangeTag(st.month) + '</div>';
-    h += '<div class="kpis">' + kpi('Monthly salary', inr(e.monthlySalary), esc([e.empCode, e.joiningDate && 'Joined ' + fmtDate(e.joiningDate)].filter(Boolean).join(' · '))) +
+    h += '<div class="kpis">' + kpi('Monthly salary', inr(salaryAt(e, cycleOf(today()))), esc([e.empCode, e.joiningDate && 'Joined ' + fmtDate(e.joiningDate)].filter(Boolean).join(' · '))) +
       kpi('+ Expenses · ' + fmtMonth(st.month), inr(s.expenses), plural(s.exp.length, 'entry').replace('entrys', 'entries'), 'good') +
       kpi('− Advances · ' + fmtMonth(st.month), inr(s.advances), plural(s.adv.length, 'advance'), s.advances ? 'bad' : '') +
       kpi('Net payable', inr(s.net), status === 'Paid' ? 'Paid on ' + fmtDate(s.pay.paidDate) : status === 'Partial' ? 'Balance ' + inr(s.balance) : 'Not paid yet') + '</div>';
@@ -4065,6 +4195,7 @@
   const LIST_LABELS = {
     workTypes: 'Work types', costTypes: 'Cost types (site)', units: 'Units', projectTypes: 'Project types', clientStatus: 'Client statuses',
     officeCategories: 'Office expense categories', expenseTypes: 'Employee expense types', paymentModes: 'Payment modes', designations: 'Designations',
+    payAccounts: 'Banks & cards (paid from / received in) — first one = company bank',
   };
 
   function viewSettings() {
@@ -4374,6 +4505,37 @@
         try { await loadAll(); toast('Data refreshed'); renderPage(); } catch (err) { toast(err.message, true); }
         break;
       case 'tab': ui(el.dataset.page).tab = el.dataset.tab; renderPage(); break;
+      case 'acc-tab': ui('accounts').acc = el.dataset.acc; renderPage(); break;
+      case 'acc-open': {
+        const acc = ui('accounts').acc;
+        const d = $('#acc-open-date').value, a = $('#acc-open-amt').value;
+        const all = Object.assign({}, (S.settings || {}).accountOpening || {}, { [acc]: { date: d, amount: Number(a) || 0 } });
+        el.disabled = true;
+        try { const r = await api('saveSettings', { settings: { accountOpening: all } }); S.settings = r.settings; if (!S.settings.accountOpening) throw new Error('Paste the latest Code.gs and deploy a New version first'); toast('Opening balance saved'); renderPage(); }
+        catch (err) { toast(err.message, true); el.disabled = false; }
+        break;
+      }
+      case 'sal-add': case 'sal-del': {
+        const emp = byId('Employees', el.dataset.id);
+        let h = salaryHist(emp);
+        if (el.dataset.act === 'sal-add') {
+          const from = $('#sal-from').value, amt = Number($('#sal-amt').value);
+          if (from && !/^\d{4}-\d{2}$/.test(from)) { toast('Choose the month the new salary starts', true); break; }
+          if (!(amt > 0)) { toast('Write the new monthly salary', true); break; }
+          if (!h.length) h.push({ from: '', salary: num(emp.monthlySalary) }); // the salary till now
+          h = h.filter((x) => x.from !== from).concat([{ from: from, salary: amt }]);
+        } else {
+          if (!confirm('Remove this salary line?')) break;
+          h = h.filter((x, i) => i !== Number(el.dataset.i));
+        }
+        h.sort((a, b) => a.from.localeCompare(b.from));
+        const rec = Object.assign({}, emp, { salaryHistory: h.length ? JSON.stringify(h) : '' });
+        rec.monthlySalary = h.length ? salaryAt(rec, cycleOf(today())) : num(emp.monthlySalary);
+        el.disabled = true;
+        try { await saveRecord('Employees', rec); toast('Salary saved'); renderPage(); }
+        catch (err) { toast(err.message, true); el.disabled = false; }
+        break;
+      }
       case 'page': {
         S.ui.pg = S.ui.pg || {};
         S.ui.pg[el.dataset.id] = Number(el.dataset.p) || 1;
@@ -5067,7 +5229,7 @@
         case 'saveSettings':
           if (!write) return fail('You do not have permission for this action');
           if (req.settings.company) db.settings.company = Object.assign(db.settings.company, req.settings.company);
-          ['attendance', 'estimateCounter', 'estimateTemplate'].forEach((k) => { if (k in req.settings) db.settings[k] = req.settings[k]; });
+          ['attendance', 'estimateCounter', 'estimateTemplate', 'accountOpening'].forEach((k) => { if (k in req.settings) db.settings[k] = req.settings[k]; });
           Object.assign(db.settings.lists, req.settings.lists || {});
           if ('employeeSource' in req.settings) db.settings.employeeSource = req.settings.employeeSource;
           log('update', 'Settings', ''); save();
