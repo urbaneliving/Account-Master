@@ -4214,6 +4214,11 @@
         '<p><b>First</b> a full copy of the office sheet and the accountant\'s sheet is saved in your Google Drive (named “BACKUP …”). If that copy cannot be made, nothing is removed.</p>' +
         '<p class="small muted">After this, every entry made in the dashboard goes to the client page, office expenses, salary slips, dashboard totals and the accountant\'s Day Book by itself.</p>' +
         '<button class="btn danger" data-act="start-fresh">' + icon('trash') + 'Remove every entry and start fresh</button></div></div>';
+      h += '<div class="card" style="margin-top:16px"><div class="card-head"><h2>Salary &amp; expenses clear till a month — all employees</h2></div><div class="card-body">' +
+        '<p>Sets <b>Account clear till</b> on every employee: salary, advances and expenses up to that month count as settled — nothing shows pending and nothing is carried on. Payments you enter for those months still show in Banks &amp; cards, the Day Book and the dashboard totals.</p>' +
+        '<div class="filters" style="margin:0;align-items:flex-end"><label class="field" style="margin:0">Clear till (salary month)<input class="input" type="month" id="settle-month" value="2026-10"></label>' +
+        '<button class="btn primary" data-act="settle-all">Set for all employees</button></div>' +
+        '<p class="small muted" style="margin:8px 0 0">One employee different? Change it from Edit → Account clear till on their record. Clear the month there to undo.</p></div></div>';
       const withEst = rows('Clients').filter((c) => num(c.approvedAmount));
       h += '<div class="card" style="margin-top:16px"><div class="card-head"><h2>Clear client dues</h2></div><div class="card-body">' +
         '<p>Client dues = approved estimate − money received. This empties the <b>Approved estimate</b> of every client (' + withEst.length + ' clients, ' + inr(sum(withEst, 'approvedAmount')) + '), so dues show ₹0. Client names, details and the Estimates page stay. Add a client\'s approved amount again from Edit on their page.</p>' +
@@ -4757,6 +4762,18 @@
           alert('Done — every entry is removed.\n\nBackup in your Google Drive:\n' + (r.backups || []).join('\n') + '\n\nCleared in the sheet: ' + (r.cleared || []).join(', '));
           location.hash = '#/dashboard'; renderPage();
         } catch (err) { toast(/Unknown action/.test(err.message) ? 'Paste the latest Code.gs and deploy a New version first' : err.message, true); el.disabled = false; }
+        break;
+      }
+      case 'settle-all': {
+        const mth = $('#settle-month').value;
+        if (!/^\d{4}-\d{2}$/.test(mth)) { toast('Choose the month', true); break; }
+        const todo = rows('Employees').filter((x) => x.settledTill !== mth);
+        if (!confirm('Salary and expenses of every employee clear till ' + fmtMonth(mth) + '? (' + todo.length + ' employees)')) break;
+        el.disabled = true;
+        try {
+          for (const x of todo) await saveRecord('Employees', Object.assign({}, x, { settledTill: mth }));
+          toast('Clear till ' + fmtMonth(mth) + ' set for ' + todo.length + ' employees'); renderPage();
+        } catch (err) { toast(err.message, true); el.disabled = false; }
         break;
       }
       case 'clear-dues': {
