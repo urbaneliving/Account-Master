@@ -1414,7 +1414,7 @@
   }
 
   // The dashboard needs the Apps Script code from this same release.
-  const NEEDED_API = '2026-12-11.1';
+  const NEEDED_API = '2026-12-12.1';
   const MIN_API = '2026-12-03.1'; // older than this: data would not load correctly
   function backendNotice() {
     if (DEMO || !S.user || !canWrite()) return '';
@@ -4397,7 +4397,9 @@
             ['Office expenses', (d.OfficeExpenses || []).length, inr(sum(d.OfficeExpenses || [], 'amount'))],
             ['Salary advances', (d.SalaryAdvances || []).length, inr(sum(d.SalaryAdvances || [], 'amount'))],
             ['Salary payments', (d.SalaryPayments || []).length, inr(sum(d.SalaryPayments || [], 'paidAmount'))],
-          ];
+            ['Money in (not clients)', (d.MoneyIn || []).length, inr(sum(d.MoneyIn || [], 'amount'))],
+            ['Paid expenses', (d.ExpensePayments || []).length, inr(sum(d.ExpensePayments || [], 'amount'))],
+          ].filter((r) => r[1]);
           $('#import-preview').innerHTML = '<div class="small muted">' + esc(d.source || '') + '</div><div class="breakdown" style="margin:10px 0 14px">' +
             rows.map((r) => '<span>' + esc(r[0]) + ' <span class="muted">(' + r[1] + ')</span></span><span class="num">' + r[2] + '</span>').join('') + '</div>' +
             '<button class="btn primary" data-act="import-run">Import ' + esc(d.tag) + '</button>';

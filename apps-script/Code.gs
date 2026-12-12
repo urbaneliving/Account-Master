@@ -7,7 +7,7 @@
  * the Web App URL in assets/js/config.js.
  */
 
-const API_VERSION = '2026-12-11.1';
+const API_VERSION = '2026-12-12.1';
 const DOCS_FOLDER = 'Urbane Living - Client Documents';
 const MAX_DOC_BYTES = 10 * 1024 * 1024;
 const SPREADSHEET_ID = '1MAtOq_XKFCRWr7cMFMWYiEVXl71C9tokYj2NCeA2pkQ';
@@ -1660,7 +1660,7 @@ function mirrorExpense_(r, op) {
   sh.getRange(at, 1, 1, 5).setValues([row]);
 }
 
-function mirror_(table, r, op) {
+function mirror_(table, r, op, force) {
   if (table === 'EmployeeExpenses') {
     if (op !== 'delete' && /\[(import:|daybook)/.test(r.notes || '')) return;
     try { mirrorExpense_(r, op); } catch (e) { audit_({ email: 'system' }, 'accountant sheet failed', table, r.id, String(e && e.message || e).slice(0, 200)); }
@@ -1668,7 +1668,7 @@ function mirror_(table, r, op) {
   }
   if (MIRROR_TABLES.indexOf(table) < 0) return;
   const cfg = readSettings_().mirror;
-  if (op !== 'delete' && /\[(import:|daybook)/.test(r.notes || '')) return;
+  if (op !== 'delete' && !force && /\[(import:|daybook)/.test(r.notes || '')) return;
   try {
     const m = mirrorSheet_(cfg);
     const last = m.sh.getLastRow();
@@ -3666,7 +3666,7 @@ function attendanceSave_(user, rec) {
 // Bulk import (Settings → Import data). Every imported row carries the batch
 // tag in its notes so the whole batch can be undone.
 // ---------------------------------------------------------------------------
-const IMPORT_TABLES = ['ClientWork', 'ClientPayments', 'OfficeExpenses', 'SalaryAdvances', 'SalaryPayments'];
+const IMPORT_TABLES = ['ClientWork', 'ClientPayments', 'OfficeExpenses', 'SalaryAdvances', 'SalaryPayments', 'MoneyIn', 'ExpensePayments'];
 
 function tagOf_(tag) { return '[import:' + tag + ']'; }
 
@@ -3761,6 +3761,8 @@ function importBatch_(user, data) {
       });
       appendRows_(table, out);
       counts[table] = out.length;
+      // entries from a bank statement: written to the accountant's Day Book too, like entries typed in the dashboard
+      if (data.dayBook) out.forEach(function (o) { mirror_(table, o, 'upsert', true); });
     });
   } finally {
     lock.releaseLock();
@@ -3797,6 +3799,7 @@ function undoImport_(user, tag, keepEntities) {
           }
           sh.deleteRow(i + 1);
           removed++;
+          if (MIRROR_TABLES.indexOf(table) >= 0) mirror_(table, { id: String(values[i][values[0].map(String).indexOf('id')]) }, 'delete');
         }
       }
       counts[table] = removed;
