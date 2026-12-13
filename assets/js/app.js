@@ -530,9 +530,23 @@
   }
   // Paid from / received in: which bank, card or cash. The last one chosen is offered next time.
   function accField(l, show) {
-    return { k: 'account', l: l, t: 'select', list: 'payAccounts', def: lastAccount, show: show, hint: 'Whose money: the company’s bank / cash, or a director’s own bank / credit card (the company then owes them)' };
+    return { k: 'account', l: l, t: 'select', list: 'payAccounts', opts: accOptions, def: lastAccount, show: show, hint: 'Whose money: the company’s bank / cash, or a director’s own bank / credit card (the company then owes them)' };
   }
-  function lastAccount() { const a = list('payAccounts'); const v = store.get('am_account'); return a.includes(v) ? v : (a[0] || ''); }
+  // the company's accounts + every director's / owner's own bank, card and pocket (paid by them = in their profile)
+  function accOptions() {
+    const out = list('payAccounts').slice();
+    rows('Employees').filter((e) => e.status !== 'Inactive' && LEDGER_RE.test(e.designation || '')).forEach((e) => {
+      const n = String(e.name || '').trim();
+      const first = n.split(/\s+/)[0].toLowerCase();
+      if (first.length < 3) return;
+      ['own bank', 'credit card', 'own cash'].forEach((k) => {
+        const kw = k === 'own bank' ? /bank/i : k === 'credit card' ? /card/i : /cash|pocket/i;
+        if (!out.some((a) => a.toLowerCase().includes(first) && kw.test(a))) out.push(n + ' — ' + k);
+      });
+    });
+    return out;
+  }
+  function lastAccount() { const a = accOptions(); const v = store.get('am_account'); return a.includes(v) ? v : (a[0] || ''); }
   function accountOf(r) { return r.account || list('payAccounts')[0] || 'Company bank'; }
   const isCompanyAcc = (a) => !a || /^company\b/i.test(a);
 
@@ -666,6 +680,10 @@
     moneyMoves().filter((x) => x.t !== 'MoneyIn' || x.rec.employeeId !== e.id).forEach((x) => {
       if (hisAcc(x.account)) typed.push({ date: x.date, kind: x.dir < 0 ? 'paid' : 'took', amount: x.amount, text: x.text + ' · ' + x.account, ref: x.rec.id });
       else if (x.who === e.id && x.dir < 0) typed.push({ date: x.date, kind: 'took', amount: x.amount, text: x.text + ' · ' + x.account, ref: x.rec.id });
+    });
+    // spent from their own pocket, entered as their expense in the dashboard (sheet-tab lines come with the Day Book above)
+    rows('EmployeeExpenses').filter((x) => x.employeeId === e.id && !/\[daybook\]/.test(x.notes || '')).forEach((x) => {
+      typed.push({ date: x.date, kind: 'paid', amount: num(x.amount), text: [x.expenseType, x.fromTo].filter(Boolean).join(' · ') + ' (own pocket)', ref: x.id });
     });
     // salary earned for the months paid in the dashboard (months in the Salary Sheet come from the sheet)
     rows('SalaryPayments').filter((p) => p.employeeId === e.id && !((S.salarySheet || {})[p.salaryMonth] || {})[first0.toLowerCase()]).forEach((p) => {
@@ -1139,7 +1157,7 @@
     let input;
     const v = val === undefined || val === null ? '' : val;
     if (fd.t === 'select' || fd.t === 'ref') {
-      let opts = fd.t === 'ref' ? refOptions(fd.ref, v) : (fd.opts || list(fd.list)).map((o) => [o, o]);
+      let opts = fd.t === 'ref' ? refOptions(fd.ref, v) : ((typeof fd.opts === 'function' ? fd.opts() : fd.opts) || list(fd.list)).map((o) => [o, o]);
       if (v !== '' && !opts.some((o) => o[0] === v)) opts = opts.concat([[v, fd.t === 'ref' ? (clientName(v) || empName(v) || v) : v]]);
       const addNew = fd.list && canWrite();
       input = '<select class="input" id="' + id + '" name="' + fd.k + '"' + (addNew ? ' data-list="' + fd.list + '" data-label="' + esc(fd.l) + '"' : '') + '><option value="">' + (fd.req ? 'Select…' : '—') + '</option>' +
