@@ -335,8 +335,8 @@
       fields: [
         { k: 'date', l: 'Date received', t: 'date', req: true, def: today },
         { k: 'fromType', l: 'Received from', t: 'select', opts: MONEYIN_FROM, req: true, def: () => MONEYIN_FROM[0] },
-        { k: 'employeeId', l: 'Person', t: 'ref', ref: 'Employees', show: (f) => moneyInPerson(f.get('fromType')), hint: 'Directors / owners and staff are in Employees & salary' },
-        { k: 'fromName', l: 'Name', t: 'text', show: (f) => !moneyInPerson(f.get('fromType')), hint: 'e.g. the vendor, bank or person' },
+        { k: 'employeeId', l: 'Person', t: 'ref', ref: 'Employees', show: (f) => moneyInPerson(f.get('fromType')), hint: 'Directors / owners and staff in Employees & salary' },
+        { k: 'fromName', l: 'Name', t: 'text', show: (f) => !moneyInPerson(f.get('fromType')) || (/Director/.test(f.get('fromType')) && !f.get('employeeId')), hint: 'Director / owner not in the list above? Write the name here. Else: the vendor, bank or person' },
         { k: 'type', l: 'What is it?', t: 'select', opts: MONEYIN_TYPES, req: true, def: () => MONEYIN_TYPES[0] },
         { k: 'amount', l: 'Amount (₹)', t: 'money', req: true },
         { k: 'mode', l: 'Payment mode', t: 'select', list: 'paymentModes', def: () => 'Bank Transfer' },
@@ -352,7 +352,9 @@
         }
       },
       beforeSave(r) {
-        if (moneyInPerson(r.fromType)) {
+        if (/Director/.test(r.fromType) && !r.employeeId) {
+          if (!String(r.fromName || '').trim()) throw new Error('Choose the person, or write the name');
+        } else if (moneyInPerson(r.fromType)) {
           if (!r.employeeId) throw new Error('Choose the person');
           r.fromName = empName(r.employeeId);
         } else {
