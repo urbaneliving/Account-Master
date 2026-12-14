@@ -3726,7 +3726,7 @@
       Object.keys(by).filter((k) => by[k].length > 1).forEach((k) => {
         const list = by[k].slice().sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
         // Different Day Book lines that only share date and amount (e.g. paid to Farman vs Sonu) are not duplicates.
-        if (!merge && list.every(isImported) && new Set(list.map((r) => normName(r.description || r.notes))).size === list.length) return;
+        if (!merge && list.every(isImported) && new Set(list.map((r) => [normName(r.description || r.notes), r.billNo || '', r.reference || ''].join('|'))).size === list.length) return;
         let keep = list[0];
         let likely = merge;
         let why = merge ? 'Same name — linked entries will be moved to the one you keep' : '';
