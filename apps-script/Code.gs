@@ -7,7 +7,7 @@
  * the Web App URL in assets/js/config.js.
  */
 
-const API_VERSION = '2026-12-13.1';
+const API_VERSION = '2026-12-14.1';
 const DOCS_FOLDER = 'Urbane Living - Client Documents';
 const MAX_DOC_BYTES = 10 * 1024 * 1024;
 const SPREADSHEET_ID = '1MAtOq_XKFCRWr7cMFMWYiEVXl71C9tokYj2NCeA2pkQ';
@@ -1620,7 +1620,10 @@ function mirrorRowRaw_(table, r) {
     case 'OfficeExpenses': return [r.date, Number(r.amount) || 0, '', [r.description || r.category, r.paidTo].filter(String).join(' — ') + (r.mode ? ' (' + r.mode + ')' : ''), r.category];
     case 'SalaryAdvances': return [r.date, Number(r.amount) || 0, '', 'Being Payment to ' + (r.mode ? r.mode + ' ' : '') + emp(r.employeeId) + ' Advance', emp(r.employeeId) + ' Advance (' + monthName_(r.salaryMonth) + ')'];
     case 'ExpensePayments': return [r.date, Number(r.amount) || 0, '', 'Being Payment to ' + (r.mode ? r.mode + ' ' : '') + emp(r.employeeId) + ' Conveyance & Expense', emp(r.employeeId) + ' ( Conveyance & Expense ) for ' + monthName_(r.salaryMonth)];
-    case 'MoneyOut': { const who = r.employeeId ? emp(r.employeeId) : String(r.toAccount || r.toName || ''); const how = [r.mode, r.reference].filter(Boolean).join(' '); return [r.date, Number(r.amount) || 0, '', 'Paid to ' + who + (how ? ' (' + how + ')' : ''), who + ' — ' + r.type]; }
+    case 'MoneyOut': {
+      // cash put into the bank: a receipt in the bank's book (contra); other transfers: paid out of the first account
+      if (/^Transfer/.test(r.type) && /bank/i.test(r.toAccount || '') && !/bank/i.test(r.account || '')) return [r.date, '', Number(r.amount) || 0, 'Deposited in ' + r.toAccount + ' from ' + (r.account || 'cash') + (r.reference ? ' (' + r.reference + ')' : ''), 'Contra — ' + r.type];
+      const who = r.employeeId ? emp(r.employeeId) : String(r.toAccount || r.toName || ''); const how = [r.mode, r.reference].filter(Boolean).join(' '); return [r.date, Number(r.amount) || 0, '', 'Paid to ' + who + (how ? ' (' + how + ')' : ''), who + ' — ' + r.type]; }
     case 'MoneyIn': { const who = r.employeeId ? emp(r.employeeId) : String(r.fromName || ''); const how = [r.mode, r.reference].filter(Boolean).join(' '); return [r.date, '', Number(r.amount) || 0, 'Received from ' + who + (how ? ' (' + how + ')' : ''), who + ' — ' + r.type]; }
     case 'SalaryPayments': return [r.paidDate, Number(r.paidAmount) || 0, '', 'Being Payment to ' + (r.mode ? r.mode + ' ' : '') + emp(r.employeeId) + ' Salary', emp(r.employeeId) + ' Salary for ' + monthName_(r.salaryMonth)];
   }
@@ -3746,6 +3749,7 @@ function importBatch_(user, data) {
     appendRows_('Clients', newClients);
     counts.Clients = newClients.length;
 
+    const toBook = [];
     IMPORT_TABLES.forEach(function (table) {
       const existingPays = table === 'SalaryPayments' ? readTable_('SalaryPayments') : [];
       const out = [];
@@ -3754,6 +3758,8 @@ function importBatch_(user, data) {
         if ('client' in rec) { rec.clientId = cliId[String(rec.client).trim().toLowerCase()] || ''; delete rec.client; }
         if ('employee' in rec) { rec.employeeId = empId[String(rec.employee).trim().toLowerCase()] || ''; delete rec.employee; }
         const o = Object.assign(sanitize_(table, rec), meta);
+        // a bank-statement line keeps the statement's time, so same-day entries stay in the statement's order
+        if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(String(r.at || ''))) { const t = new Date(r.at); if (!isNaN(t)) o.createdAt = t.toISOString(); }
         (SCHEMA[table].required || []).forEach(function (k) {
           if (o[k] === '' || o[k] === undefined) throw err_(table + ': missing ' + k + ' in ' + JSON.stringify(r).slice(0, 120));
         });
@@ -3764,9 +3770,14 @@ function importBatch_(user, data) {
       });
       appendRows_(table, out);
       counts[table] = out.length;
-      // entries from a bank statement: written to the accountant's Day Book too, like entries typed in the dashboard
-      if (data.dayBook) out.forEach(function (o) { mirror_(table, o, 'upsert', true); });
+      out.forEach(function (o) { toBook.push([table, o]); });
     });
+    // entries from a bank statement: written to the accountant's Day Book too, like entries typed in the dashboard,
+    // in the statement's order (date, then time)
+    if (data.dayBook) {
+      toBook.sort(function (a, b) { const x = String(a[1].date || a[1].paidDate) + a[1].createdAt, y = String(b[1].date || b[1].paidDate) + b[1].createdAt; return x < y ? -1 : x > y ? 1 : 0; })
+        .forEach(function (t) { mirror_(t[0], t[1], 'upsert', true); });
+    }
   } finally {
     lock.releaseLock();
   }

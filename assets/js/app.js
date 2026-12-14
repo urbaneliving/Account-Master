@@ -547,7 +547,8 @@
     const approved = num(c.approvedAmount);
     return {
       work, pays, labour, material, other: cost - labour - material, cost, received, approved,
-      due: approved - received, margin: approved - cost, cash: received - cost,
+      // no approved amount yet: nothing can be "due", and the margin is on the money received so far
+      due: approved ? approved - received : 0, margin: (approved || received) - cost, cash: received - cost,
       unpaidVendor: sum(work.filter((w) => w.vendorPaid === 'Unpaid'), 'amount'),
     };
   }
@@ -1470,7 +1471,7 @@
   }
 
   // The dashboard needs the Apps Script code from this same release.
-  const NEEDED_API = '2026-12-13.1';
+  const NEEDED_API = '2026-12-14.1';
   const MIN_API = '2026-12-03.1'; // older than this: data would not load correctly
   function backendNotice() {
     if (DEMO || !S.user || !canWrite()) return '';
@@ -1773,9 +1774,9 @@
     h += '<div class="kpis">' +
       kpi('Approved estimate', inr(s.approved)) +
       kpi('Received', inr(s.received), plural(s.pays.length, 'payment'), 'good') +
-      kpi('Due from client', inr(s.due), s.approved ? Math.round(s.received / s.approved * 100) + '% collected' : 'Set approved amount', s.due > 0 ? 'bad' : '') +
+      kpi('Due from client', s.approved ? inr(s.due) : '—', s.approved ? (s.due < 0 ? 'received more than approved' : Math.round(s.received / s.approved * 100) + '% collected') : 'Set the approved amount (Edit) to see what is due', s.due > 0 ? 'bad' : '') +
       kpi('Site cost', inr(s.cost), 'Labour ' + inr(s.labour) + ' · Material ' + inr(s.material)) +
-      kpi('Margin', inr(s.margin), s.approved ? Math.round(s.margin / s.approved * 100) + '% of approved' : '', s.margin >= 0 ? 'good' : 'bad') +
+      kpi('Margin', inr(s.margin), s.approved ? Math.round(s.margin / s.approved * 100) + '% of approved' : 'received − site cost (no approved amount yet)', s.margin >= 0 ? 'good' : 'bad') +
       '</div>';
 
     h += moneyFlowHtml(s);
@@ -1863,7 +1864,8 @@
       add('MoneyOut', r, r.date, r.amount, -1, r.type + ' · ' + (r.employeeId ? empName(r.employeeId) : r.toAccount || r.toName || '') + (r.reference ? ' · ' + r.reference : ''), '#/moneyin', r.employeeId);
       if (outTransfer(r.type) && r.toAccount) add('MoneyOut', r, r.date, r.amount, 1, 'Transfer from ' + accountOf(r) + (r.reference ? ' · ' + r.reference : ''), '#/moneyin', '', r.toAccount);
     });
-    return out.sort((a, b) => a.date.localeCompare(b.date) || (b.dir - a.dir) || a.at.localeCompare(b.at));
+    // same day: in the order entered (imports keep the statement's order and time)
+    return out.sort((a, b) => a.date.localeCompare(b.date) || a.at.localeCompare(b.at) || (b.dir - a.dir));
   }
 
   // One page per bank / card / cash: date-wise in and out with a running balance, to tick off against the statement.
