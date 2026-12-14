@@ -4677,7 +4677,14 @@
         break;
       }
       case 'import-undo': {
-        if (!confirm('Undo import ' + el.dataset.id + '? All rows it added will be deleted from the sheet.')) break;
+        {
+          // say how many entries go, and ask for the word UNDO when it is more than a few, so a big import is not removed by a stray click
+          const mark = '[import:' + el.dataset.id + ']';
+          const hit = ['MoneyIn', 'MoneyOut', 'OfficeExpenses', 'ClientPayments', 'ClientWork', 'SalaryAdvances', 'SalaryPayments', 'ExpensePayments'].map((t) => [t, rows(t).filter((x) => Object.values(x).some((v) => String(v || '').includes(mark))).length]).filter((x) => x[1]);
+          const n = hit.reduce((a2, x) => a2 + x[1], 0);
+          const msg = 'Undo import ' + el.dataset.id + '?\n\n' + (n ? n + ' entries will be DELETED (' + hit.map((x) => x[0] + ' ' + x[1]).join(', ') + '), and their Day Book lines too.' : 'All rows it added will be deleted from the sheet.');
+          if (n > 5) { if (String(prompt(msg + '\n\nType UNDO to confirm:') || '').trim().toUpperCase() !== 'UNDO') break; } else if (!confirm(msg)) break;
+        }
         el.disabled = true;
         try { const r = await api('undoImport', { tag: el.dataset.id }); await loadAll(); toast('Undone: ' + Object.keys(r.counts).filter((k) => r.counts[k]).map((k) => k + ' ' + r.counts[k]).join(', ')); renderPage(); } catch (err) { toast(err.message, true); el.disabled = false; }
         break;
