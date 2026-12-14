@@ -480,7 +480,7 @@
     const T = [['ClientWork', 'Site cost', (r) => '#/clients/' + encodeURIComponent(r.clientId), (r) => clientName(r.clientId) + ' · ' + (r.description || '')],
       ['ClientPayments', 'Client payment', (r) => '#/clients/' + encodeURIComponent(r.clientId), (r) => clientName(r.clientId)],
       ['MoneyIn', 'Money in', () => '#/moneyin', (r) => (r.fromName || '') + ' · ' + r.type],
-      ['MoneyOut', 'Money out', () => '#/moneyout', (r) => (r.toName || '') + ' · ' + r.type],
+      ['MoneyOut', 'Money out', () => '#/moneyin', (r) => (r.toName || '') + ' · ' + r.type],
       ['OfficeExpenses', 'Office expense', () => '#/office', (r) => [r.category, r.description].filter(Boolean).join(' · ')],
       ['SalaryAdvances', 'Advance', (r) => '#/employees/' + encodeURIComponent(r.employeeId), (r) => empName(r.employeeId)],
       ['SalaryPayments', 'Salary paid', (r) => '#/employees/' + encodeURIComponent(r.employeeId), (r) => empName(r.employeeId) + ' · ' + fmtMonth(r.salaryMonth)],
@@ -1438,8 +1438,7 @@
     ['estimates', 'Estimates', 'estimate', false],
     ['clients', 'Clients', 'clients', false],
     ['office', 'Office expenses', 'office', true],
-    ['moneyin', 'Money in', 'pay', true],
-    ['moneyout', 'Money out', 'pay', true],
+    ['moneyin', 'Money in & out', 'pay', true],
     ['accounts', 'Banks & cards', 'pay', true],
     ['salary', 'Employees & salary', 'salary', true],
     ['attendance', 'Attendance', 'attendance', false],
@@ -1502,7 +1501,7 @@
     if (ACCOUNT_PAGES.includes(r.page) && !seesAccounts()) { location.replace('#/' + homePage()); r = route(); }
     document.body.classList.remove('print-estimate');
     $$('.nav a').forEach((a) => a.classList.toggle('active', a.dataset.nav === r.page || ((r.page === 'employees' || r.page === 'expenses') && a.dataset.nav === 'salary')));
-    const views = { dashboard: viewDashboard, clients: r.id ? viewClient : viewClients, office: viewOffice, moneyin: viewMoneyIn, moneyout: viewMoneyOut, accounts: viewAccounts, salary: viewSalary, employees: viewEmployee, expenses: () => { ui('salary').tab = 'expenses'; return viewSalary(); }, sheet: viewSheet, settings: viewSettings, estimates: viewEstimates, attendance: viewAttendance, me: viewMe };
+    const views = { dashboard: viewDashboard, clients: r.id ? viewClient : viewClients, office: viewOffice, moneyin: viewMoneyFlow, moneyout: () => { location.replace('#/moneyin'); return viewMoneyFlow(); }, accounts: viewAccounts, salary: viewSalary, employees: viewEmployee, expenses: () => { ui('salary').tab = 'expenses'; return viewSalary(); }, sheet: viewSheet, settings: viewSettings, estimates: viewEstimates, attendance: viewAttendance, me: viewMe };
     const fn = views[r.page] || views[homePage()];
     try {
       page.innerHTML = backendNotice() + fn(r.id);
@@ -1861,8 +1860,8 @@
     rows('SalaryPayments').forEach((r) => add('SalaryPayments', r, r.paidDate, r.paidAmount, -1, 'Salary ' + fmtMonth(r.salaryMonth) + ' to ' + empName(r.employeeId), emp(r.employeeId), r.employeeId));
     rows('ExpensePayments').forEach((r) => add('ExpensePayments', r, r.date, r.amount, -1, 'Expenses paid to ' + empName(r.employeeId), emp(r.employeeId), r.employeeId));
     rows('MoneyOut').forEach((r) => {
-      add('MoneyOut', r, r.date, r.amount, -1, r.type + ' · ' + (r.employeeId ? empName(r.employeeId) : r.toAccount || r.toName || '') + (r.reference ? ' · ' + r.reference : ''), '#/moneyout', r.employeeId);
-      if (outTransfer(r.type) && r.toAccount) add('MoneyOut', r, r.date, r.amount, 1, 'Transfer from ' + accountOf(r) + (r.reference ? ' · ' + r.reference : ''), '#/moneyout', '', r.toAccount);
+      add('MoneyOut', r, r.date, r.amount, -1, r.type + ' · ' + (r.employeeId ? empName(r.employeeId) : r.toAccount || r.toName || '') + (r.reference ? ' · ' + r.reference : ''), '#/moneyin', r.employeeId);
+      if (outTransfer(r.type) && r.toAccount) add('MoneyOut', r, r.date, r.amount, 1, 'Transfer from ' + accountOf(r) + (r.reference ? ' · ' + r.reference : ''), '#/moneyin', '', r.toAccount);
     });
     return out.sort((a, b) => a.date.localeCompare(b.date) || (b.dir - a.dir) || a.at.localeCompare(b.at));
   }
@@ -1912,51 +1911,43 @@
     return h;
   }
 
-  function viewMoneyOut() {
-    const st = ui('moneyout');
-    const p = periodRange(st);
-    const inPeriod = rows('MoneyOut').filter((r) => inRange(r.date, p));
-    const filtered = inPeriod.filter((r) => (!st.type || r.type === st.type) && matchQ('moneyout', r.toName, r.type, r.reference, r.notes, r.mode, r.account, r.toAccount));
-    const byType = {};
-    inPeriod.forEach((r) => { byType[r.type] = (byType[r.type] || 0) + num(r.amount); });
-    let h = pageHead('Money out', 'Money that left the company but is not a cost — taken by or repaid to a director, a loan repaid, cash taken out of the bank. Costs go in Office expenses, client site costs and salary.', csvBtn('moneyout') + addBtn('MoneyOut', 'Add money paid out'));
-    h += '<div class="filters">' + periodControls('moneyout') + searchFilter('moneyout', 'Search…') + selectFilter('moneyout', 'type', 'All types', MONEYOUT_TYPES.map((x) => [x, x])) + '</div>';
-    h += '<div class="chips"><div class="chip"><span class="k">Total</span><span class="v num">' + inr(sum(inPeriod, 'amount')) + '</span></div>' +
-      Object.keys(byType).sort((a, b) => byType[b] - byType[a]).map((k) => '<div class="chip"><span class="k">' + esc(k) + '</span><span class="v num">' + inr(byType[k]) + '</span></div>').join('') + '</div>';
-    h += '<div class="card">' + dataTable('moneyout', [
-      { k: 'date', l: 'Date', f: (r) => esc(fmtDate(r.date)), csv: (r) => r.date },
-      { k: 'to', l: 'Paid to', primary: true, v: (r) => r.toName || empName(r.employeeId), f: (r) => (r.employeeId ? '<a href="#/employees/' + encodeURIComponent(r.employeeId) + '"><b>' + esc(empName(r.employeeId)) + '</b></a>' : '<b>' + esc(r.toAccount || r.toName) + '</b>') + '<div class="cell-sub">from ' + esc(accountOf(r)) + '</div>' },
-      { k: 'type', l: 'Type', f: (r) => '<span class="badge">' + esc(r.type) + '</span>' + (r.notes ? '<div class="cell-sub">' + esc(r.notes) + '</div>' : '') },
-      { k: 'mode', l: 'Mode', f: (r) => esc(r.mode || '') + (r.reference ? '<div class="cell-sub">' + esc(r.reference) + '</div>' : '') },
-      { k: 'amount', l: 'Amount', r: true, total: true, v: (r) => num(r.amount), f: (r) => '<span class="neg">' + inr(r.amount) + '</span>' },
-    ], filtered, { actions: (r) => rowActions('MoneyOut', r), name: 'Money out', sort: { k: 'date', dir: 'desc' }, empty: 'No money paid out in this period' }) + '</div>';
-    h += '<p class="small muted">Taken by / repaid to a director shows in their “Account with the company” as taken from the company. A transfer (e.g. bank → Company cash) moves money between your own accounts: it shows on both in Banks & cards and is not counted in cash flow.</p>';
-    return h;
-  }
-
-  function viewMoneyIn() {
+  // Every rupee that came in and went out (all accounts), in one place: clients, owners, costs, salary, transfers.
+  function viewMoneyFlow() {
     const st = ui('moneyin');
     const p = periodRange(st);
-    const inPeriod = rows('MoneyIn').filter((r) => inRange(r.date, p));
-    const filtered = inPeriod.filter((r) => (!st.type || r.type === st.type) && (!st.from || r.fromType === st.from) && matchQ('moneyin', r.fromName, r.type, r.reference, r.notes, r.mode));
-    const byType = {};
-    inPeriod.forEach((r) => { byType[r.type] = (byType[r.type] || 0) + num(r.amount); });
-    const clientIn = sum(rows('ClientPayments').filter((r) => inRange(r.date, p)), 'amount');
-    let h = pageHead('Money in', 'Money the company received from anyone but a client — owner’s capital, loans, refunds, advances given back, other income. Client payments are on each client’s page.', csvBtn('moneyin') + addBtn('MoneyIn', 'Add money received'));
-    h += '<div class="filters">' + periodControls('moneyin') + searchFilter('moneyin', 'Search…') +
-      selectFilter('moneyin', 'from', 'Everyone', MONEYIN_FROM.map((x) => [x, x])) + selectFilter('moneyin', 'type', 'All types', MONEYIN_TYPES.map((x) => [x, x])) + '</div>';
-    h += '<div class="chips"><div class="chip"><span class="k">Total (not clients)</span><span class="v num">' + inr(sum(inPeriod, 'amount')) + '</span></div>' +
-      Object.keys(byType).sort((a, b) => byType[b] - byType[a]).map((k) => '<div class="chip"><span class="k">' + esc(k) + '</span><span class="v num">' + inr(byType[k]) + '</span></div>').join('') +
-      '<div class="chip"><span class="k">From clients (same period)</span><span class="v num">' + inr(clientIn) + '</span></div></div>';
-    h += '<div class="card">' + dataTable('moneyin', [
-      { k: 'date', l: 'Date', f: (r) => esc(fmtDate(r.date)), csv: (r) => r.date },
-      { k: 'from', l: 'Received from', primary: true, v: (r) => r.fromName || empName(r.employeeId), f: (r) => (r.employeeId ? '<a href="#/employees/' + encodeURIComponent(r.employeeId) + '"><b>' + esc(empName(r.employeeId)) + '</b></a>' : '<b>' + esc(r.fromName) + '</b>') + '<div class="cell-sub">' + esc(r.fromType) + '</div>' },
-      { k: 'type', l: 'Type', f: (r) => '<span class="badge ' + (MONEYIN_INCOME.includes(r.type) ? 'good' : '') + '">' + esc(r.type) + '</span>' + (r.notes ? '<div class="cell-sub">' + esc(r.notes) + '</div>' : '') },
-      { k: 'mode', l: 'Mode', f: (r) => esc(r.mode || '') + (r.reference ? '<div class="cell-sub">' + esc(r.reference) + '</div>' : '') },
-      { k: 'createdBy', l: 'Added by', f: (r) => esc(userName(r.createdBy)) },
-      { k: 'amount', l: 'Amount', r: true, total: true, v: (r) => num(r.amount), f: (r) => '<span class="pos">' + inr(r.amount) + '</span>' },
-    ], filtered, { actions: (r) => rowActions('MoneyIn', r), name: 'Money in', sort: { k: 'date', dir: 'desc' }, empty: 'No money received in this period' }) + '</div>';
-    h += '<p class="small muted">Capital and loans are not income: they show in cash flow (Dashboard → Net cash flow) and, for a director, in their “Account with the company”. An advance given back lowers that employee’s advances in the salary month of its date. Refunds and other income count as money in.</p>';
+    const KIND = { ClientPayments: 'Client payment', MoneyIn: 'Money in (owner, loan, refund…)', ClientWork: 'Site cost', OfficeExpenses: 'Office expense', SalaryPayments: 'Salary', SalaryAdvances: 'Advance', ExpensePayments: 'Paid expense', MoneyOut: 'Money out (drawings, loan…)' };
+    const isTr = (x) => x.t === 'MoneyOut' && outTransfer(x.rec.type);
+    const all = moneyMoves().filter((x) => inRange(x.date, p) && (!st.acc || x.account === st.acc));
+    // a transfer between own accounts is neither in nor out for the company (shown when one account is chosen)
+    const counted = all.filter((x) => st.acc || !isTr(x));
+    const shown = counted.filter((x) => (!st.dir || String(x.dir) === st.dir) && (!st.kind || x.t === st.kind) && matchQ('moneyin', x.text, x.account, x.rec.notes, x.rec.mode, KIND[x.t]));
+    const tin = round2(counted.filter((x) => x.dir > 0).reduce((a, x) => a + x.amount, 0));
+    const tout = round2(counted.filter((x) => x.dir < 0).reduce((a, x) => a + x.amount, 0));
+    const by = {};
+    counted.forEach((x) => { const k = isTr(x) ? 'Transfer' : KIND[x.t]; by[k] = by[k] || [0, x.dir]; by[k][0] += x.amount; });
+    const accs = list('payAccounts').slice();
+    moneyMoves().forEach((x) => { if (!accs.includes(x.account)) accs.push(x.account); });
+    let h = pageHead('Money in & out', 'Everything that came in and went out — clients, owners, site costs, office, salary — from every bank, card and cash. Choose an account to see only that one.',
+      csvBtn('moneyflow') + addBtn('MoneyOut', 'Money paid out') + addBtn('MoneyIn', 'Money received'));
+    h += '<div class="filters">' + periodControls('moneyin', 'this-fy') + searchFilter('moneyin', 'Search…') +
+      selectFilter('moneyin', 'acc', 'All accounts', accs.map((a) => [a, a])) + selectFilter('moneyin', 'dir', 'In and out', [['1', 'Money in'], ['-1', 'Money out']]) +
+      selectFilter('moneyin', 'kind', 'All types', Object.keys(KIND).map((k) => [k, KIND[k]])) + '</div>';
+    h += '<div class="kpis" style="margin-bottom:12px">' + kpi('Total in', inr(tin), counted.filter((x) => x.dir > 0).length + ' entries', 'good') +
+      kpi('Total out', inr(tout), counted.filter((x) => x.dir < 0).length + ' entries') +
+      kpi('Net', inr(round2(tin - tout)), tin >= tout ? 'more in than out' : 'more out than in', tin >= tout ? 'good' : 'bad') + '</div>';
+    const chip = (k) => '<div class="chip"><span class="k">' + esc(k) + '</span><span class="v num ' + (by[k][1] > 0 ? 'pos' : '') + '">' + inr(by[k][0]) + '</span></div>';
+    const ks = Object.keys(by).sort((a, b) => by[b][0] - by[a][0]);
+    h += '<div class="chips"><span class="small muted" style="align-self:center">In:</span>' + ks.filter((k) => by[k][1] > 0).map(chip).join('') + '</div>';
+    h += '<div class="chips"><span class="small muted" style="align-self:center">Out:</span>' + ks.filter((k) => by[k][1] < 0).map(chip).join('') + '</div>';
+    h += '<div class="card">' + dataTable('moneyflow', [
+      { k: 'date', l: 'Date', v: (x) => x.date + x.at, f: (x) => esc(fmtDate(x.date)), csv: (x) => x.date },
+      { k: 'text', l: 'Details', primary: true, f: (x) => '<a href="' + x.link + '">' + esc(x.text) + '</a>' + (x.rec.notes ? '<div class="cell-sub">' + esc(String(x.rec.notes).replace(/\s*\[(daybook|import:[^\]]*)\]\s*/g, ' ')) + '</div>' : ''), csv: (x) => x.text },
+      { k: 'kind', l: 'Type', v: (x) => KIND[x.t], f: (x) => '<span class="badge">' + esc(isTr(x) ? 'Transfer' : KIND[x.t]) + '</span>' },
+      { k: 'account', l: 'Account', f: (x) => esc(x.account) + (x.rec.mode ? '<div class="cell-sub">' + esc(x.rec.mode) + '</div>' : '') },
+      { k: 'in', l: 'In', r: true, total: true, v: (x) => (x.dir > 0 ? x.amount : 0), f: (x) => (x.dir > 0 ? '<span class="pos">' + inr(x.amount) + '</span>' : '') },
+      { k: 'out', l: 'Out', r: true, total: true, v: (x) => (x.dir < 0 ? x.amount : 0), f: (x) => (x.dir < 0 ? '<span class="neg">' + inr(x.amount) + '</span>' : '') },
+    ], shown, { actions: (x) => rowActions(x.t, x.rec), name: 'Money in & out', sort: { k: 'date', dir: 'desc' }, empty: 'Nothing in this period' }) + '</div>';
+    h += '<p class="small muted">Money received from clients is added on the client’s page; costs on Office expenses, the client page and Employees & salary — they all show here. “Money received” is for owners’ capital, loans, refunds and other income; “Money paid out” for drawings, repaying a director or a loan, and moving money between your own accounts (a transfer is not counted in the totals unless one account is chosen).</p>';
     return h;
   }
 
