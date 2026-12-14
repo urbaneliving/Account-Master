@@ -1921,8 +1921,9 @@
     const isTr = (x) => x.t === 'MoneyOut' && outTransfer(x.rec.type);
     const all = moneyMoves().filter((x) => inRange(x.date, p) && (!st.acc || x.account === st.acc));
     // a transfer between own accounts is neither in nor out for the company (shown when one account is chosen)
-    const counted = all.filter((x) => st.acc || !isTr(x));
-    const shown = counted.filter((x) => (!st.dir || String(x.dir) === st.dir) && (!st.kind || x.t === st.kind) && matchQ('moneyin', x.text, x.account, x.rec.notes, x.rec.mode, KIND[x.t]));
+    // the totals follow the type and search filters too; "Money in / out" only narrows the list
+    const counted = all.filter((x) => (st.acc || !isTr(x)) && (!st.kind || x.t === st.kind) && matchQ('moneyin', x.text, x.account, x.rec.notes, x.rec.mode, KIND[x.t]));
+    const shown = counted.filter((x) => !st.dir || String(x.dir) === st.dir);
     const tin = round2(counted.filter((x) => x.dir > 0).reduce((a, x) => a + x.amount, 0));
     const tout = round2(counted.filter((x) => x.dir < 0).reduce((a, x) => a + x.amount, 0));
     const by = {};
