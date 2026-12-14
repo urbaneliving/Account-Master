@@ -67,8 +67,10 @@
   const MONEYIN_TYPES = ['Capital (owner’s money)', 'Loan', 'Advance returned', 'Refund', 'Other income'];
   // Money out that is not a cost of the business
   const MONEYOUT_TYPES = ['Taken by director (drawings)', 'Repaid to director', 'Transfer to own account / cash', 'Loan repaid', 'Other'];
-  const outToPerson = (t) => /director/i.test(t || '');
-  const outTransfer = (t) => /^Transfer/.test(t || '');
+  // the built-in types always stay (the app reads them); the ones added with "+ Add new…" come after
+  const typeOpts = (builtIn, key) => () => builtIn.concat(list(key).filter((x) => !builtIn.includes(x)));
+  const outToPerson = (t) => t === MONEYOUT_TYPES[0] || t === MONEYOUT_TYPES[1]; // drawings / repaid: a director is chosen
+  const outTransfer = (t) => t === MONEYOUT_TYPES[2]; // only the built-in “Transfer to own account / cash” moves money between accounts
   const MONEYIN_INCOME = ['Refund', 'Other income'];
   // directors / owners: their money in the company is an account (given, paid for it, taken), not a salary advance
   const LEDGER_RE = /\b(ceo|coo|cfo|cto|md|director|founder|co-?founder|partner|owner|proprietor|vp|vice president)\b/i;
@@ -93,7 +95,8 @@
   const seesAccounts = () => S.user && ACCOUNTS_ROLES.includes(S.user.role);
   // Whose money each entry is: the company's bank / cash, or a director's own bank / credit card.
   const DEF_ACCOUNTS = ['Company bank', 'Abhishek Mishra — own bank', 'Abhishek Mishra — credit card', 'Company cash'];
-  const list = (k) => (S.settings && S.settings.lists[k]) || (k === 'payAccounts' ? DEF_ACCOUNTS : []);
+  const DEF_LISTS = { payAccounts: DEF_ACCOUNTS, moneyInTypes: MONEYIN_TYPES, moneyOutTypes: MONEYOUT_TYPES };
+  const list = (k) => (S.settings && S.settings.lists[k]) || DEF_LISTS[k] || [];
   const rows = (t) => S.data[t] || [];
   const byId = (t, id) => rows(t).find((r) => r.id === id);
   const clientName = (id) => { const c = byId('Clients', id); return c ? c.name : ''; };
@@ -341,7 +344,7 @@
         { k: 'fromType', l: 'Received from', t: 'select', opts: MONEYIN_FROM, req: true, def: () => MONEYIN_FROM[0] },
         { k: 'employeeId', l: 'Person', t: 'ref', ref: 'Employees', show: (f) => moneyInPerson(f.get('fromType')), hint: 'Directors / owners and staff in Employees & salary' },
         { k: 'fromName', l: 'Name', t: 'text', show: (f) => !moneyInPerson(f.get('fromType')) || (/Director/.test(f.get('fromType')) && !f.get('employeeId')), hint: 'Director / owner not in the list above? Write the name here. Else: the vendor, bank or person' },
-        { k: 'type', l: 'What is it?', t: 'select', opts: MONEYIN_TYPES, req: true, def: () => MONEYIN_TYPES[0] },
+        { k: 'type', l: 'What is it?', t: 'select', list: 'moneyInTypes', opts: typeOpts(MONEYIN_TYPES, 'moneyInTypes'), req: true, def: () => MONEYIN_TYPES[0] },
         { k: 'amount', l: 'Amount (₹)', t: 'money', req: true },
         { k: 'mode', l: 'Payment mode', t: 'select', list: 'paymentModes', def: () => 'Bank Transfer' },
         accField('Received in'),
@@ -373,7 +376,7 @@
       title: 'Money paid out',
       fields: [
         { k: 'date', l: 'Date', t: 'date', req: true, def: today },
-        { k: 'type', l: 'What is it?', t: 'select', opts: MONEYOUT_TYPES, req: true, def: () => MONEYOUT_TYPES[0] },
+        { k: 'type', l: 'What is it?', t: 'select', list: 'moneyOutTypes', opts: typeOpts(MONEYOUT_TYPES, 'moneyOutTypes'), req: true, def: () => MONEYOUT_TYPES[0] },
         { k: 'employeeId', l: 'Director / owner', t: 'ref', ref: 'Employees', show: (f) => outToPerson(f.get('type')), hint: 'Shows in their “Account with the company” as taken from the company' },
         { k: 'toAccount', l: 'To account', t: 'select', list: 'payAccounts', opts: accOptions, show: (f) => outTransfer(f.get('type')), hint: 'e.g. cash taken out of the company bank → Company cash' },
         { k: 'toName', l: 'Paid to (name)', t: 'text', show: (f) => !outToPerson(f.get('type')) && !outTransfer(f.get('type')) },
@@ -1471,7 +1474,7 @@
   }
 
   // The dashboard needs the Apps Script code from this same release.
-  const NEEDED_API = '2026-12-14.1';
+  const NEEDED_API = '2026-12-14.2';
   const MIN_API = '2026-12-03.1'; // older than this: data would not load correctly
   function backendNotice() {
     if (DEMO || !S.user || !canWrite()) return '';
@@ -4274,6 +4277,7 @@
     workTypes: 'Work types', costTypes: 'Cost types (site)', units: 'Units', projectTypes: 'Project types', clientStatus: 'Client statuses',
     officeCategories: 'Office expense categories', expenseTypes: 'Employee expense types', paymentModes: 'Payment modes', designations: 'Designations',
     payAccounts: 'Banks & cards (paid from / received in) — first one = company bank',
+    moneyInTypes: 'Money received — what is it?', moneyOutTypes: 'Money paid out — what is it?',
   };
 
   function viewSettings() {
@@ -5033,7 +5037,7 @@
       return;
     }
     if (t.matches && t.matches('select[data-list]') && t.value === '__new__') {
-      const v = (prompt('New ' + (t.dataset.label || 'item').toLowerCase() + ':') || '').trim();
+      const lab = t.dataset.label || 'item'; const v = (prompt(/\?$/.test(lab) ? 'Add a new option for “' + lab + '”:' : 'New ' + lab.toLowerCase() + ':') || '').trim();
       if (!v) { t.value = ''; return; }
       const key = t.dataset.list;
       const cur = list(key);

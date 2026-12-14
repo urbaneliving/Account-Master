@@ -7,7 +7,7 @@
  * the Web App URL in assets/js/config.js.
  */
 
-const API_VERSION = '2026-12-14.1';
+const API_VERSION = '2026-12-14.2';
 const DOCS_FOLDER = 'Urbane Living - Client Documents';
 const MAX_DOC_BYTES = 10 * 1024 * 1024;
 const SPREADSHEET_ID = '1MAtOq_XKFCRWr7cMFMWYiEVXl71C9tokYj2NCeA2pkQ';
@@ -160,6 +160,9 @@ const DEFAULT_SETTINGS = {
     paymentModes: ['Cash', 'UPI', 'Bank Transfer', 'Cheque', 'Card'],
     // whose money: the company's bank, or a director's own bank / card (the company then owes them)
     payAccounts: ['Company bank', 'Abhishek Mishra — own bank', 'Abhishek Mishra — credit card', 'Company cash'],
+    // "What is it?" on Money received / Money paid out — the first five of each are built in; more can be added
+    moneyInTypes: ['Capital (owner’s money)', 'Loan', 'Advance returned', 'Refund', 'Other income'],
+    moneyOutTypes: ['Taken by director (drawings)', 'Repaid to director', 'Transfer to own account / cash', 'Loan repaid', 'Other'],
     designations: ['CEO', 'COO', 'Account Executive', 'IT Manager', 'Sales Executive', 'Site Supervisor', 'Designer', 'Office Assistant', 'Helper'],
   },
 };
@@ -1622,7 +1625,7 @@ function mirrorRowRaw_(table, r) {
     case 'ExpensePayments': return [r.date, Number(r.amount) || 0, '', 'Being Payment to ' + (r.mode ? r.mode + ' ' : '') + emp(r.employeeId) + ' Conveyance & Expense', emp(r.employeeId) + ' ( Conveyance & Expense ) for ' + monthName_(r.salaryMonth)];
     case 'MoneyOut': {
       // cash put into the bank: a receipt in the bank's book (contra); other transfers: paid out of the first account
-      if (/^Transfer/.test(r.type) && /bank/i.test(r.toAccount || '') && !/bank/i.test(r.account || '')) return [r.date, '', Number(r.amount) || 0, 'Deposited in ' + r.toAccount + ' from ' + (r.account || 'cash') + (r.reference ? ' (' + r.reference + ')' : ''), 'Contra — ' + r.type];
+      if (r.type === 'Transfer to own account / cash' && /bank/i.test(r.toAccount || '') && !/bank/i.test(r.account || '')) return [r.date, '', Number(r.amount) || 0, 'Deposited in ' + r.toAccount + ' from ' + (r.account || 'cash') + (r.reference ? ' (' + r.reference + ')' : ''), 'Contra — ' + r.type];
       const who = r.employeeId ? emp(r.employeeId) : String(r.toAccount || r.toName || ''); const how = [r.mode, r.reference].filter(Boolean).join(' '); return [r.date, Number(r.amount) || 0, '', 'Paid to ' + who + (how ? ' (' + how + ')' : ''), who + ' — ' + r.type]; }
     case 'MoneyIn': { const who = r.employeeId ? emp(r.employeeId) : String(r.fromName || ''); const how = [r.mode, r.reference].filter(Boolean).join(' '); return [r.date, '', Number(r.amount) || 0, 'Received from ' + who + (how ? ' (' + how + ')' : ''), who + ' — ' + r.type]; }
     case 'SalaryPayments': return [r.paidDate, Number(r.paidAmount) || 0, '', 'Being Payment to ' + (r.mode ? r.mode + ' ' : '') + emp(r.employeeId) + ' Salary', emp(r.employeeId) + ' Salary for ' + monthName_(r.salaryMonth)];
