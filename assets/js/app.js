@@ -182,6 +182,14 @@
     return h;
   }
 
+  // Filter choices = only the values these entries actually use (with how many), so an unused list item
+  // (e.g. a cost type added by mistake) never shows an empty result. The chosen value always stays.
+  function usedOpts(list2, key, current) {
+    const n = {};
+    list2.forEach((r) => { const v = String(r[key] || '').trim(); if (v) n[v] = (n[v] || 0) + 1; });
+    if (current && !(current in n)) n[current] = 0;
+    return Object.keys(n).sort((a, b) => n[b] - n[a] || a.localeCompare(b)).map((v) => [v, v + ' (' + n[v] + ')']);
+  }
   function selectFilter(page, key, label, options) {
     const v = ui(page)[key] || '';
     return '<select class="input" data-filter="' + key + '" aria-label="' + esc(label) + '"><option value="">' + esc(label) + '</option>' +
@@ -1791,8 +1799,8 @@
     if (st.tab === 'work') {
       const work = s.work.filter((w) => (!st.costType || w.costType === st.costType) && (!st.workType || w.workType === st.workType) &&
         matchQ('client', w.description, w.vendor, w.billNo, w.notes));
-      h += '<div class="filters">' + searchFilter('client', 'Search description, vendor, bill…') + selectFilter('client', 'costType', 'All cost types', list('costTypes')) +
-        selectFilter('client', 'workType', 'All work types', list('workTypes')) + csvBtn('client-work') + '</div>';
+      h += '<div class="filters">' + searchFilter('client', 'Search description, vendor, bill…') + selectFilter('client', 'costType', 'All cost types', usedOpts(s.work, 'costType', st.costType)) +
+        selectFilter('client', 'workType', 'All work types', usedOpts(s.work, 'workType', st.workType)) + csvBtn('client-work') + '</div>';
       h += '<div class="card">' + dataTable('client-work', [
         { k: 'date', l: 'Date', f: (r) => esc(fmtDate(r.date)), csv: (r) => r.date },
         { k: 'description', l: 'Description', primary: true, f: (r) => esc(r.description || r.workType || r.costType) + billLink(r) + '<div class="cell-sub">' + esc([r.workType, r.vendor, r.billNo && 'Bill ' + r.billNo].filter(Boolean).join(' · ')) + '</div>' },
@@ -1982,7 +1990,7 @@
         dupOffice.map((d) => '<li>' + esc(fmtDate(d[0].date)) + ' · ' + inr(d[0].amount) + ' · ' + esc(d[0].description || d[0].category) + ' — and bought by ' + esc(empName(d[1].employeeId)) + ' on ' + esc(fmtDate(d[1].date)) + '</li>').join('') + '</ul></div>';
     }
     h += '<div class="filters">' + periodControls('office') + searchFilter('office', 'Search…') +
-      selectFilter('office', 'category', 'All categories', list('officeCategories')) + selectFilter('office', 'mode', 'All modes', [['__emp', 'Bought by employees']].concat(list('paymentModes').map((m) => [m, m]))) + '</div>';
+      selectFilter('office', 'category', 'All categories', usedOpts(rows('OfficeExpenses'), 'category', ui('office').category)) + selectFilter('office', 'mode', 'All modes', [['__emp', 'Bought by employees']].concat(list('paymentModes').map((m) => [m, m]))) + '</div>';
     h += '<div class="chips"><div class="chip"><span class="k">Total</span><span class="v num">' + inr(sum(inPeriod, 'amount')) + '</span></div>' +
       (empTotal ? '<div class="chip"><span class="k">Bought by employees (repaid with salary)</span><span class="v num">' + inr(empTotal) + '</span></div>' : '') +
       Object.keys(byCat).sort((a, b) => byCat[b] - byCat[a]).map((k) => '<div class="chip"><span class="k">' + esc(k) + '</span><span class="v num">' + inr(byCat[k]) + '</span></div>').join('') + '</div>';
@@ -2596,7 +2604,7 @@
     let h = pageHead('Employee expenses', 'Travel (₹' + esc(num(S.settings.company.perKmRate)) + '/km by bike), fuel, food and other spending — added to salary', csvBtn('expenses') + addBtn('EmployeeExpenses', 'Add expense'));
     h += '<div class="filters">' + periodControls('expenses') + searchFilter('expenses', 'Search…') +
       selectFilter('expenses', 'emp', 'All employees', rows('Employees').map((e) => [e.id, e.name])) +
-      selectFilter('expenses', 'type', 'All types', list('expenseTypes')) + '</div>';
+      selectFilter('expenses', 'type', 'All types', usedOpts(rows('EmployeeExpenses'), 'expenseType', ui('expenses').type)) + '</div>';
     h += '<div class="chips"><div class="chip"><span class="k">Total</span><span class="v num">' + inr(sum(filtered, 'amount')) + '</span></div>' +
       (kmTotal ? '<div class="chip"><span class="k">Distance travelled</span><span class="v num">' + kmTotal.toLocaleString('en-IN') + ' km</span></div>' : '') +
       Object.keys(byType).sort((a, b) => byType[b] - byType[a]).map((k) => '<div class="chip"><span class="k">' + esc(k) + '</span><span class="v num">' + inr(byType[k]) + '</span></div>').join('') + '</div>';
