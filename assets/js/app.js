@@ -867,6 +867,8 @@
     return salaryWithCarry(emp, month, { exp: mine('EmployeeExpenses'), adv: mine('SalaryAdvances'), pays: mine('SalaryPayments'), exppays: mine('ExpensePayments'), ret: mine('MoneyIn').filter((x) => x.type === 'Advance returned'), sheet: S.salarySheet, leaves: (S.leaveDays || []).filter((l) => l.employeeId === emp.id) });
   }
 
+  // left the company: last working day passed, or marked Inactive
+  const hasLeft = (e) => e.status === 'Inactive' || (!!e.leavingDate && e.leavingDate < today());
   function salaryEmployees(month) {
     return rows('Employees').filter((e) => {
       const hasRecords = ['EmployeeExpenses', 'SalaryAdvances', 'SalaryPayments'].some((t) => rows(t).some((x) => x.employeeId === e.id && x.salaryMonth === month));
@@ -1042,6 +1044,8 @@
         });
       }
     }
+    // rows that always go to the bottom, whatever the sort (e.g. employees who have left)
+    if (opts.last) list = list.filter((r) => !opts.last(r)).concat(list.filter((r) => opts.last(r)));
     S.tables[id] = { cols: cols, rows: list, name: opts.name || id };
 
     if (!list.length) return '<div class="empty">' + esc(opts.empty || 'No records yet') + '</div>';
@@ -2398,9 +2402,9 @@
         { k: 'phone', l: 'Mobile', f: (e) => esc(e.phone) },
         { k: 'joiningDate', l: 'Joined', f: (e) => esc(fmtDate(e.joiningDate)), csv: (e) => e.joiningDate },
         { k: 'perKmRate', l: 'Per km', r: true, v: (e) => num(e.perKmRate) || num(S.settings.company.perKmRate), f: (e) => inr(num(e.perKmRate) || num(S.settings.company.perKmRate)) },
-        { k: 'monthlySalary', l: 'Monthly salary', r: true, total: true, v: (e) => salaryAt(e, cycleOf(today())), f: (e) => inr(salaryAt(e, cycleOf(today()))) },
-        { k: 'status', l: 'Status', f: (e) => statusBadge(e.status) },
-      ], list_, { onRow: 'open-emp', actions: (e) => rowActions('Employees', e), name: 'Employees', sort: { k: 'name', dir: 'asc' }, empty: 'No employees yet' }) + '</div>';
+        { k: 'monthlySalary', l: 'Monthly salary', r: true, total: true, v: (e) => hasLeft(e) ? 0 : salaryAt(e, cycleOf(today())), f: (e) => hasLeft(e) ? '<span class="muted">' + inr(salaryAt(e, cycleOf(today()))) + '</span>' : inr(salaryAt(e, cycleOf(today()))) },
+        { k: 'status', l: 'Status', f: (e) => e.leavingDate && e.leavingDate < today() ? '<span class="badge">Left ' + esc(fmtDate(e.leavingDate)) + '</span>' : statusBadge(e.status), csv: (e) => e.leavingDate && e.leavingDate < today() ? 'Left ' + e.leavingDate : e.status },
+      ], list_, { onRow: 'open-emp', actions: (e) => rowActions('Employees', e), name: 'Employees', sort: { k: 'name', dir: 'asc' }, last: hasLeft, empty: 'No employees yet' }) + '</div>';
     } else if (st.tab === 'expenses') {
       const rate = num(S.settings.company.perKmRate) || 3;
       const monthExp = rows('EmployeeExpenses').filter((x) => x.salaryMonth === st.month);
