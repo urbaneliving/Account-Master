@@ -292,6 +292,7 @@
         { k: 'phone', l: 'Mobile', t: 'tel' },
         { k: 'email', l: 'Email', t: 'email' },
         { k: 'joiningDate', l: 'Joining date', t: 'date' },
+        { k: 'leavingDate', l: 'Last working day', t: 'date', hint: 'Left the company? No salary after this day — the last month is cut by the days after it (salary ÷ 30 a day), unless you type that month’s payment yourself' },
         { k: 'monthlySalary', l: 'Monthly salary (₹)', t: 'money', req: true, hint: 'Salary went up from a month? Use “Change salary” on the employee’s page — older months keep the old salary' },
         { k: 'perKmRate', l: 'Bike rate per km (₹)', t: 'money', hint: 'Leave blank to use company rate' },
         { k: 'status', l: 'Status', t: 'select', opts: ['Active', 'Inactive'], def: () => 'Active' },
@@ -625,7 +626,10 @@
     const monthSheet = (src.sheet || {})[month];
     // no Salary Sheet for this older month: the next Salary Sheet decides — not on it either = not on the payroll yet
     const nextSheet = monthSheet ? null : Object.keys(src.sheet || {}).filter((mm) => mm > month && Object.keys(src.sheet[mm] || {}).length >= 3).sort()[0];
-    const offSheet = !sheet && !pay && ((monthSheet && Object.keys(monthSheet).length >= 3) || (nextSheet && !src.sheet[nextSheet][key]));
+    // left the company: no salary for a salary month that starts after the last working day
+    const lastDay = /^\d{4}-\d{2}-\d{2}$/.test(String(emp.leavingDate || '')) ? emp.leavingDate : '';
+    const afterLeft = !!lastDay && !sheet && !pay && cycleRange(month).from > lastDay;
+    const offSheet = afterLeft || (!sheet && !pay && ((monthSheet && Object.keys(monthSheet).length >= 3) || (nextSheet && !src.sheet[nextSheet][key])));
     // no Salary Sheet for this month: a salary typed with the payment, else (for older months) the salary
     // of the next Salary Sheet month — a later raise must not change older months — else today's salary
     const sheetMonths = Object.keys(src.sheet || {}).filter((mm) => (src.sheet[mm] || {})[key]).sort();
@@ -646,6 +650,12 @@
       joinDays = Math.min(30, Math.round((new Date(emp.joiningDate + 'T00:00:00') - new Date(cr.from + 'T00:00:00')) / 864e5));
       leaveCut += Math.round(base / 30 * joinDays);
     }
+    // left during this salary month (no Salary Sheet line, no payment typed yet): the days after the last working day are not paid
+    let leftDays = 0;
+    if (!sheet && !pay && lastDay && lastDay >= cr.from && lastDay < cr.to) {
+      leftDays = Math.max(0, Math.min(30 - joinDays, Math.round((new Date(cr.to + 'T00:00:00') - new Date(lastDay + 'T00:00:00')) / 864e5)));
+      leaveCut += Math.round(base / 30 * leftDays);
+    }
     const manual = pay ? num(pay.deduction) : 0;
     const deduction = manual || leaveCut;
     const expenses = sum(exp, 'amount');
@@ -656,7 +666,7 @@
     const bonus = pay ? num(pay.bonus) : 0;
     const net = round2(base + expenses - advances - deduction + bonus);
     const paid = pay ? num(pay.paidAmount) : 0;
-    return { emp, month, exp, adv, ret, returned, pay, base, offSheet, offBefore: offSheet && !monthSheet ? nextSheet : '', expenses, advances, deduction, leaveDays, absentDays, joinDays, leaveCut: manual ? 0 : leaveCut, fromSheet: !!sheet, bonus, net, paid, balance: round2(net - paid) };
+    return { emp, month, exp, adv, ret, returned, pay, base, offSheet, offBefore: offSheet && !monthSheet ? nextSheet : '', expenses, advances, deduction, leaveDays, absentDays, joinDays, leftDays, lastDay, afterLeft, leaveCut: manual ? 0 : leaveCut, fromSheet: !!sheet, bonus, net, paid, balance: round2(net - paid) };
   }
   // Month-wise: the salary month is always the month of the date. When the form
   // is opened from a past month's page, the date starts in that month.
@@ -818,13 +828,13 @@
   // The salary slip lines: salary part, expenses part (running), payments and what moves to next month.
   function slipRows(s, month, mine) {
     const r = (label, v, cls) => '<span>' + label + '</span><span class="num' + (cls ? ' ' + cls : '') + '">' + v + '</span>';
-    let h = r('Base salary' + (s.offSheet ? ' <span class="small muted">(' + (s.offBefore ? 'not on the Salary Sheet yet — first sheet ' + esc(fmtMonth(s.offBefore)) + ' does not list them' : 'not on the ' + esc(fmtMonth(month)) + ' Salary Sheet') + ')</span>' : ''), inr(s.base));
+    let h = r('Base salary' + (s.afterLeft ? ' <span class="small muted">(left — last working day ' + esc(fmtDate(s.lastDay)) + ')</span>' : s.offSheet ? ' <span class="small muted">(' + (s.offBefore ? 'not on the Salary Sheet yet — first sheet ' + esc(fmtMonth(s.offBefore)) + ' does not list them' : 'not on the ' + esc(fmtMonth(month)) + ' Salary Sheet') + ')</span>' : ''), inr(s.base));
     if (s.returned) {
       if (s.adv.length) h += r('− Advances (' + s.adv.length + ')', inr(round2(s.advances + s.returned)), 'neg');
       h += r('+ Advance returned (' + s.ret.length + ')', inr(s.returned), 'pos');
     } else if (s.advances) h += r('− Advances (' + s.adv.length + ')', inr(s.advances), 'neg');
     if (s.overIn) h += r('− Taken more than ' + esc(fmtMonth(s.overFrom)) + ' salary', inr(s.overIn), 'neg');
-    if (s.deduction) h += r('− ' + (s.leaveCut ? [s.absentDays ? 'Leave / absent (' + s.absentDays + ' day' + (s.absentDays === 1 ? '' : 's') + ')' : '', s.joinDays ? 'Joined ' + fmtDate(s.emp.joiningDate) + ' (' + s.joinDays + ' day' + (s.joinDays === 1 ? '' : 's') + ' before joining)' : '', !s.absentDays && !s.joinDays ? 'Part month (as per Salary Sheet)' : ''].filter(Boolean).join(' + ') : 'Other deduction'), inr(s.deduction), 'neg');
+    if (s.deduction) h += r('− ' + (s.leaveCut ? [s.absentDays ? 'Leave / absent (' + s.absentDays + ' day' + (s.absentDays === 1 ? '' : 's') + ')' : '', s.joinDays ? 'Joined ' + fmtDate(s.emp.joiningDate) + ' (' + s.joinDays + ' day' + (s.joinDays === 1 ? '' : 's') + ' before joining)' : '', s.leftDays ? 'Left ' + fmtDate(s.lastDay) + ' (' + s.leftDays + ' day' + (s.leftDays === 1 ? '' : 's') + ' after the last working day)' : '', !s.absentDays && !s.joinDays && !s.leftDays ? 'Part month (as per Salary Sheet)' : ''].filter(Boolean).join(' + ') : 'Other deduction'), inr(s.deduction), 'neg');
     if (s.bonus) h += r('+ Bonus / incentive', inr(s.bonus), 'pos');
     h += r('<b>Salary for ' + esc(fmtMonth(month)) + '</b>', '<b>' + inr(s.salaryPart) + '</b>');
     h += r('+ Expenses this month (' + s.exp.length + ')', inr(s.expenses), 'pos');
@@ -862,6 +872,7 @@
       const hasRecords = ['EmployeeExpenses', 'SalaryAdvances', 'SalaryPayments'].some((t) => rows(t).some((x) => x.employeeId === e.id && x.salaryMonth === month));
       if (hasRecords) return true;
       if (e.status !== 'Active' || !salaryAt(e, month)) return false;
+      if (e.leavingDate && cycleRange(month).from > e.leavingDate) return false;
       return !e.joiningDate || e.joiningDate <= cycleRange(month).to;
     });
   }
@@ -1482,7 +1493,7 @@
   }
 
   // The dashboard needs the Apps Script code from this same release.
-  const NEEDED_API = '2026-12-14.2';
+  const NEEDED_API = '2026-12-17.1';
   const MIN_API = '2026-12-03.1'; // older than this: data would not load correctly
   function backendNotice() {
     if (DEMO || !S.user || !canWrite()) return '';
@@ -1492,7 +1503,7 @@
       h += '<div class="notice" style="margin:0 0 16px;border-color:#c00000"><b>Apps Script code is old (' + esc(v) + ').</b> Data from the Day Book will not load until it is updated: ' +
         'Google Sheet → Extensions → Apps Script → paste the new Code.gs → Save → Deploy → Manage deployments → ✏️ → Version: <b>New version</b> → Deploy. Then press Ctrl+Shift+R here.</div>';
     } else if (S.apiVersion < NEEDED_API) {
-      h += '<div class="small muted" style="margin:0 0 12px">A newer Code.gs (' + esc(NEEDED_API) + ') is available — everything works; only the newest options (e.g. “Account clear till”) need it. Paste it and deploy a New version when convenient.</div>';
+      h += '<div class="small muted" style="margin:0 0 12px">A newer Code.gs (' + esc(NEEDED_API) + ') is available — everything works; only the newest options (e.g. “Last working day”) need it. Paste it and deploy a New version when convenient.</div>';
     } else if (!rows('Clients').length || (S.settings.mirror || {}).lastError) {
       const m = S.settings.mirror || {};
       h += '<div class="notice" style="margin:0 0 16px;display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap"><div><b>' + (m.lastError ? 'Last Day Book sync failed: ' + esc(m.lastError) : 'No data from the Day Book yet.') + '</b>' +
@@ -2514,7 +2525,7 @@
 
     let h = '<a class="back no-print" href="#/salary">' + icon('back') + 'Employees & salary</a>';
     h += '<div class="card" style="margin-bottom:16px"><div class="detail-head"><div><h1>' + esc(e.name) + ' ' + statusBadge(e.status) + '</h1><div class="detail-meta">' +
-      [e.empCode, e.designation, e.phone && '📞 ' + e.phone, e.joiningDate && 'Joined ' + fmtDate(e.joiningDate), 'Salary ' + inr(salaryAt(e, cycleOf(today()))) + '/month', 'Bike ' + inr(rate) + '/km']
+      [e.empCode, e.designation, e.phone && '📞 ' + e.phone, e.joiningDate && 'Joined ' + fmtDate(e.joiningDate), e.leavingDate && 'Left ' + fmtDate(e.leavingDate), 'Salary ' + inr(salaryAt(e, cycleOf(today()))) + '/month', 'Bike ' + inr(rate) + '/km']
         .filter(Boolean).map((x) => '<span>' + esc(x) + '</span>').join('') + '</div></div>' +
       '<div class="page-actions">' + (canWrite() ? '<button class="btn" data-act="edit" data-t="Employees" data-id="' + esc(e.id) + '">' + icon('edit') + 'Edit</button>' : '') +
       '<button class="btn" data-act="print">' + icon('print') + 'Print</button></div></div></div>';
@@ -3641,7 +3652,7 @@
     const status = slipStatus(s);
     h += ledgerCard(e, 'me');
     h += '<div class="filters"><input class="input" type="month" data-filter="month" value="' + esc(st.month) + '" aria-label="Month">' + rangeTag(st.month) + '</div>';
-    h += '<div class="kpis">' + kpi('Monthly salary', inr(salaryAt(e, cycleOf(today()))), esc([e.empCode, e.joiningDate && 'Joined ' + fmtDate(e.joiningDate)].filter(Boolean).join(' · '))) +
+    h += '<div class="kpis">' + kpi('Monthly salary', inr(salaryAt(e, cycleOf(today()))), esc([e.empCode, e.joiningDate && 'Joined ' + fmtDate(e.joiningDate), e.leavingDate && 'Left ' + fmtDate(e.leavingDate)].filter(Boolean).join(' · '))) +
       kpi('+ Expenses · ' + fmtMonth(st.month), inr(s.expenses), plural(s.exp.length, 'entry').replace('entrys', 'entries'), 'good') +
       kpi('− Advances · ' + fmtMonth(st.month), inr(s.advances), plural(s.adv.length, 'advance'), s.advances ? 'bad' : '') +
       kpi('Net payable', inr(s.net), status === 'Paid' ? 'Paid on ' + fmtDate(s.pay.paidDate) : status === 'Partial' ? 'Balance ' + inr(s.balance) : 'Not paid yet') + '</div>';

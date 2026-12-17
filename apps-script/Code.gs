@@ -7,7 +7,7 @@
  * the Web App URL in assets/js/config.js.
  */
 
-const API_VERSION = '2026-12-14.2';
+const API_VERSION = '2026-12-17.1';
 const DOCS_FOLDER = 'Urbane Living - Client Documents';
 const MAX_DOC_BYTES = 10 * 1024 * 1024;
 const SPREADSHEET_ID = '1MAtOq_XKFCRWr7cMFMWYiEVXl71C9tokYj2NCeA2pkQ';
@@ -61,7 +61,7 @@ const SCHEMA = {
   },
   Employees: {
     editable: true, prefix: 'EM',
-    fields: 'id empCode name designation phone email joiningDate:date monthlySalary:number perKmRate:number bankDetails status notes settledTill:month salaryHistory ' + META_FIELDS,
+    fields: 'id empCode name designation phone email joiningDate:date monthlySalary:number perKmRate:number bankDetails status notes settledTill:month salaryHistory leavingDate:date ' + META_FIELDS,
     required: ['name', 'monthlySalary'],
   },
   EmployeeExpenses: {
@@ -1097,7 +1097,7 @@ function mySelf_(user) {
   return {
     employee: {
       id: e.id, empCode: e.empCode, name: e.name, designation: e.designation, phone: e.phone, email: e.email, joiningDate: e.joiningDate,
-      monthlySalary: e.monthlySalary, perKmRate: e.perKmRate, status: e.status, bankDetails: e.bankDetails, settledTill: e.settledTill, salaryHistory: e.salaryHistory,
+      monthlySalary: e.monthlySalary, perKmRate: e.perKmRate, status: e.status, bankDetails: e.bankDetails, settledTill: e.settledTill, salaryHistory: e.salaryHistory, leavingDate: e.leavingDate,
     },
     expenses: mine('EmployeeExpenses'), advances: mine('SalaryAdvances'), payments: mine('SalaryPayments'), expensePayments: mine('ExpensePayments'), moneyIn: mine('MoneyIn'), moneyOut: mine('MoneyOut'),
     salarySheet: (function () {
